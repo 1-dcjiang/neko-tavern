@@ -1,0 +1,12 @@
+{
+  "display_name": "Toolbox",
+  "loading_order": 300,
+  "requires": [],
+  "optional": [],
+  "js": "index.js",
+  "css": "style.css",
+  "author": "1-dcjiang",
+  "version": "0.1.0",
+  "homePage": "https://github.com/1-dcjiang/sillytavern-toolbox",
+  "description": "A multi-tab SillyTavern extension skeleton with memory, character/library, and chat-assistant panels."
+}
