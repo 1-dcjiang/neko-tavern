@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
+import tomllib
 from pathlib import Path
 
 from neko_tavern import NekoTavernPlugin, theater_client
@@ -100,6 +102,29 @@ def test_manifest_declares_id_and_entry() -> None:
     text = (ROOT / "neko_tavern" / "plugin.toml").read_text(encoding="utf-8")
     assert 'id = "neko_tavern"' in text
     assert 'entry = "plugin.plugins.neko_tavern:NekoTavernPlugin"' in text
+
+
+def test_hosted_tsx_panel_id_context_decorator_aligned() -> None:
+    """hosted-tsx 面板：清单 id、清单 context、@ui.context(id) 三者必须同名。
+
+    本机实测解耦成不同名时，面板加载路由按 `panel:<context>` 查找 surface 返回
+    404，context 数据不下发、面板动作无法绑定，会话档案按钮点击无响应。
+    """
+    manifest = tomllib.loads(
+        (ROOT / "neko_tavern" / "plugin.toml").read_text(encoding="utf-8")
+    )
+    init_text = (ROOT / "neko_tavern" / "__init__.py").read_text(encoding="utf-8")
+    ctx_ids = re.findall(r'@ui\.context\(id="([^"]+)"\)', init_text)
+    assert ctx_ids, "缺少 @ui.context 装饰器"
+    for panel in manifest["plugin"]["ui"]["panel"]:
+        if panel.get("mode") != "hosted-tsx":
+            continue
+        assert panel["id"] == panel["context"], (
+            f"hosted-tsx 面板 id={panel['id']} 与 context={panel['context']} 不一致"
+        )
+        assert panel["context"] in ctx_ids, (
+            f"清单 context={panel['context']} 未被任何 @ui.context(id=...) 引用"
+        )
 
 
 def test_plugin_exposes_all_entries() -> None:

@@ -1087,7 +1087,7 @@ class NekoTavernPlugin(NekoPluginBase):
 
     # ── UI 面板 ───────────────────────────────────────────────────────────
 
-    @ui.context(id="dashboard")
+    @ui.context(id="main")
     async def dashboard_context(self):
         return {
             "config": dict(self._settings),

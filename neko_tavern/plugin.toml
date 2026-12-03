@@ -8,7 +8,7 @@ keywords = [
     "开场白", "好感度", "档案", "备注", "st", "tavern", "character", "character card",
     "roleplay", "persona", "lorebook", "world info", "quick reply", "greeting",
 ]
-version = "0.2.2"
+version = "0.2.3"
 type = "plugin"
 entry = "plugin.plugins.neko_tavern:NekoTavernPlugin"
 
@@ -39,7 +39,7 @@ id = "main"
 title = "酒馆伙伴"
 entry = "ui/panel.tsx"
 mode = "hosted-tsx"
-context = "dashboard"
+context = "main"
 permissions = ["state:read", "action:call", "config:read"]
 
 [[plugin.ui.guide]]

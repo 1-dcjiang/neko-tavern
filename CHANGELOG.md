@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-04
+
+### Fixed
+
+- **会话档案按钮依旧无效（hosted-tsx 面板 id/context 解耦）**：0.2.2 仅把面板 `id` 对齐到 `main`，却把 `context` 与 `@ui.context(id=...)` 保留为 `dashboard`。本机对照实测：动作桥按 `panel:<surface_id>` 校验认 `main`（直调 200），但 hosted-tsx 面板的加载路由会按 `panel:<context>` 查找 surface，`dashboard` 未注册即返回 404 `PLUGIN_UI_SURFACE_NOT_FOUND`；context 数据不下发、面板动作无法绑定，会话档案的好感度 / 摘要 / 备注按钮点击后请求根本到不了插件进程。现清单 `id`、清单 `context`、`@ui.context(id=...)` 三者统一为 `main`，与真机正常 hosted-tsx 插件（id 与 context 同名）对齐；补三者同名的一致性回归测试。
+  - 真机闭环验证：reload 后 `contexts collected: ['main']`，`set_affection_ui` / `add_note_ui` / `delete_note_ui` 均到达插件进程并执行成功；空摘要仍由后端业务校验拒绝（"摘要内容不能为空"），属正常规则。
+
 ## [0.2.2] - 2026-12-04
 
 ### Added
@@ -17,7 +24,7 @@
 
 ### Fixed
 
-- **面板动作被 surface 拒绝、点击无反应**：面板 surface id 误用 `dashboard`，宿主动作校验按 `panel:main` 归属查找导致 `PLUGIN_UI_SURFACE_NOT_FOUND`，会话档案的好感度 / 摘要 / 备注等按钮收不到后端入口。现面板 id 对齐宿主惯例 `main`，context 名保留 `dashboard` 解耦。
+- **面板动作被 surface 拒绝、点击无反应**：面板 surface id 误用 `dashboard`，宿主动作校验按 `panel:main` 归属查找导致 `PLUGIN_UI_SURFACE_NOT_FOUND`，会话档案的好感度 / 摘要 / 备注等按钮收不到后端入口。本轮先把面板 id 对齐宿主惯例 `main`（context 解耦的判断后被 0.2.3 推翻）。
 - **面板数组 / 对象空值兜底**：角色卡、备注、世界书、话术等列表读取补 `?? []` / 判空，消除 `Cannot read properties of undefined (reading 'length')` 告警隐患。
 - **剧场包作者提示字段超后端 384 token 上限**：背景、猫娘身份、`role_overlay`、开场摘要在长素材下会被后端编译器拒绝（`actor_prompt_field_too_large`）。现按 UTF-8 字节预算 320 在完整字符边界截断，背景逐条累加预算（首块超预算截断、后续块超预算跳过）；新增超长素材不超预算的回归测试。
 
