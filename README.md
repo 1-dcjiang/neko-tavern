@@ -18,7 +18,7 @@ N.E.K.O 原生 Python 插件：在 N.E.K.O 里管理酒馆风格的**角色卡**
 ## 目录结构
 
 ```text
-sillytavern-toolbox/
+neko-tavern/
 ├── neko_tavern/                    # 插件包（打包后对应 payload/plugins/neko_tavern/）
 │   ├── __init__.py                 # NekoTavernPlugin：生命周期、AI 入口、UI 动作
 │   ├── tavern_model.py             # 领域模型与纯逻辑（定界 / 人设装配 / 搜索）
