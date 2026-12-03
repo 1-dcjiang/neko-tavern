@@ -90,6 +90,7 @@ ToolboxExtension.getSettings();   // 读取设置副本
 - [路线图](./PLAN.md)
 - [自检对照](./REVIEW_FIXES.md)
 - [未完成事项](./UNVERIFIED.md)
+- [市场收录说明](./docs/marketplace-submission.md)
 
 ## 验证状态
 
