@@ -1,0 +1,18 @@
+# Changelog
+
+本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 风格，版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
+
+## [0.1.0] - 2026-12-03
+
+### Added
+
+- ST 扩展清单 `manifest.json`，声明原生 JS / CSS 入口。
+- 右侧浮动按钮与可开合抽屉面板，支持 Escape 关闭。
+- 记忆面板：添加、关键词过滤、固定 / 取消固定、单条删除、清空全部、JSON 导出。
+- 角色 / 世界书面板：防御式读取角色与世界书条目，展示数量与前 20 个名称。
+- 聊天辅助面板：快捷回复添加 / 删除 / 填回输入框，对话消息统计与粗略 Token 估算。
+- 设置项：紧凑模式、调试日志、破坏性操作确认、面板宽度、语言自动 / 手动。
+- 本地持久化到 `extensionSettings.SillyTavernToolbox`。
+- 内置 zh-CN / en 国际化字典，外置 `i18n/` JSON 参照文件。
+- Node 静态校验与 VM 冒烟测试，GitHub Actions verify 工作流。
+- 使用指南、设计说明、示例配置与 AGPL-3.0 许可证。

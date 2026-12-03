@@ -1,59 +1,92 @@
-# Toolbox — SillyTavern 多标签扩展骨架
+# Toolbox — SillyTavern 多标签扩展
 
-一个原生 JavaScript + CSS 的 SillyTavern 扩展骨架。第一版打通侧边抽屉、三个标签页和基础设置；记忆、角色/世界书、聊天辅助模块的具体能力后续在对应面板中接入。
+一个原生 JavaScript + CSS 的 SillyTavern 侧边工具箱扩展，无构建步骤、无运行时第三方依赖。第一版打通记忆、角色 / 世界书概览、聊天辅助三个面板，以及本地持久化、设置项、国际化与工程化校验。
 
-## 当前状态
+## 功能
 
-- ✅ 扩展入口与 manifest
-- ✅ 可开合侧边面板
-- ✅ 记忆 / 角色·世界书 / 聊天辅助三个标签页
-- ✅ 紧凑模式、调试日志、面板宽度设置
-- ⏳ 各面板业务功能占位，尚未接入模型或本地存储
+- **记忆**：本地记录偏好 / 事实 / 约定，支持标签、来源、关键词过滤、固定、删除、清空与 JSON 导出。
+- **角色 / 世界书**：防御式读取当前上下文里的角色与世界书条目，展示数量与前 20 个名称。
+- **聊天辅助**：快捷回复（填回输入框或调用宿主发送接口）、消息总数 / 用户消息 / 角色消息 / 粗略 Token 估算。
+- **设置**：紧凑模式、调试日志、破坏性操作确认、面板宽度、语言自动 / 手动。
+- **持久化**：状态保存在 `extensionSettings.SillyTavernToolbox`，刷新后保留。
+- **国际化**：内置中文（zh-CN）与英文（en）。
 
 ## 安装
 
-### 开发模式
-
-1. 将本目录复制到 SillyTavern 的 `public/scripts/extensions/third-party/sillytavern-toolbox/`。
-2. 重启 SillyTavern。
-3. 在扩展管理中启用 Toolbox。
-
 ### 从仓库安装
 
-在 SillyTavern 的 **Extensions → Install extension** 中粘贴仓库地址即可；首次安装后重启并启用扩展。
+1. SillyTavern → **Extensions** → **Install extension**。
+2. 粘贴：`https://github.com/1-dcjiang/sillytavern-toolbox`
+3. 重启 SillyTavern 并在扩展列表启用 **Toolbox**。
+
+### 本地复制
+
+将本目录复制到：
+
+```text
+public/scripts/extensions/third-party/sillytavern-toolbox/
+```
+
+重启 SillyTavern 并启用扩展。
 
 ## 目录结构
 
 ```text
 sillytavern-toolbox/
-├── manifest.json     # 扩展清单：显示名、加载顺序、入口脚本与样式
-├── index.js          # 面板、标签页、设置项与对外调试接口
-├── style.css         # 抽屉、标签、卡片、设置区与响应式样式
-├── README.md         # 项目说明
-└── .gitignore
+├── .github/workflows/verify.yml   # CI：语法检查、静态校验、冒烟测试
+├── docs/
+│   ├── guide.md                   # 使用指南
+│   └── design.md                  # 设计说明
+├── i18n/
+│   ├── en.json
+│   └── zh-CN.json
+├── tests/
+│   ├── smoke.mjs                  # VM 沙箱纯逻辑冒烟测试
+│   └── validate.mjs                # manifest / i18n / CSS / 安全静态校验
+├── .gitignore
+├── CHANGELOG.md
+├── PLAN.md
+├── config.example.json            # 状态与设置示例
+├── LICENSE                        # AGPL-3.0
+├── manifest.json                  # ST 扩展清单
+├── index.js                       # 面板、状态、设置、对外接口
+├── package.json                   # 测试脚本（无运行时依赖）
+└── style.css                      # 抽屉、卡片、统计块、响应式与主题样式
 ```
 
-## 对外接口
+## 开发与校验
 
-浏览器控制台可访问：
+```powershell
+node --check index.js
+npm test
+```
 
-- `ToolboxExtension.open()`：打开面板
-- `ToolboxExtension.close()`：关闭面板
-- `ToolboxExtension.toggle()`：切换面板
-- `ToolboxExtension.getSettings()`：读取当前设置副本
+`npm test` 依次执行 `tests/validate.mjs` 与 `tests/smoke.mjs`。
 
-## 路线图
+## 对外调试接口
 
-1. **记忆面板**：条目列表、来源标注、召回状态与本地归档。
-2. **角色 / 世界书面板**：角色卡与世界书条目整理、导入导出入口。
-3. **聊天辅助面板**：快捷输入、变量统计、对话标签与常用工具。
-4. 每个模块接入独立适配器，避免直接修改宿主内部函数。
+浏览器控制台：
+
+```js
+ToolboxExtension.open();          // 打开面板
+ToolboxExtension.close();         // 关闭面板
+ToolboxExtension.toggle();        // 切换面板
+ToolboxExtension.getSettings();   // 读取设置副本
+```
+
+## 文档
+
+- [使用指南](./docs/guide.md)
+- [设计说明](./docs/design.md)
+- [变更记录](./CHANGELOG.md)
+- [路线图](./PLAN.md)
 
 ## 设计边界
 
-- 第一版不引入 npm 构建、框架或打包依赖。
-- 面板只读取 ST 暴露的上下文与扩展设置；业务模块后续通过稳定接口接入。
-- 扩展自身状态保存在 `extensionSettings.SillyTavernToolbox`。
+- 不引入 React / Vue / Webpack 等构建框架。
+- 面板只读取 ST 暴露的上下文与扩展设置；宿主字段按防御式探测，取不到时显示占位提示。
+- 所有外部文本通过 `textContent` 写入，不使用 `innerHTML`。
+- Token 数为字符数 / 4 的粗略估算，不代表模型分词器结果。
 
 ## License
 

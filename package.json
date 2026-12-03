@@ -1,0 +1,12 @@
+{
+  "name": "sillytavern-toolbox",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "A native JavaScript + CSS multi-tab Toolbox extension for SillyTavern.",
+  "scripts": {
+    "check": "node --check index.js",
+    "test": "node tests/validate.mjs && node tests/smoke.mjs"
+  },
+  "license": "AGPL-3.0"
+}
