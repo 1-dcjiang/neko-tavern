@@ -6,7 +6,9 @@
   "description": "A native JavaScript + CSS multi-tab Toolbox extension for SillyTavern.",
   "scripts": {
     "check": "node --check index.js",
-    "test": "node tests/validate.mjs && node tests/smoke.mjs"
+    "contract": "node tests/contract.mjs",
+    "smoke": "node tests/smoke.mjs",
+    "test": "npm run contract && npm run smoke"
   },
   "license": "AGPL-3.0"
 }

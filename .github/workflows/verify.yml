@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
   verify:
     runs-on: ubuntu-latest
@@ -21,8 +24,8 @@ jobs:
       - name: Syntax check
         run: node --check index.js
 
-      - name: Validate manifests, i18n and CSS
-        run: node tests/validate.mjs
+      - name: Static contract
+        run: node tests/contract.mjs
 
       - name: Smoke tests
         run: node tests/smoke.mjs

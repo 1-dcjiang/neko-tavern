@@ -59,7 +59,7 @@ npm test
 
 `npm test` 会依次运行：
 
-- `tests/validate.mjs`：校验 manifest、i18n 键、示例配置、CSS 括号配平，并检查脚本未使用 `innerHTML`。
+- `tests/contract.mjs`：校验版本一致性、manifest 字段、必需文件、i18n 键、CSS 括号配平、安全写法（无 `innerHTML` / `eval` / `document.write`）。
 - `tests/smoke.mjs`：在 Node 沙箱中加载 `index.js`，验证设置合并、文本清洗、条目创建、过滤与聊天统计等纯逻辑。
 
 ## 对外调试接口

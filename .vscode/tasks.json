@@ -1,0 +1,29 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Toolbox: run all tests",
+      "type": "shell",
+      "command": "npm test",
+      "problemMatcher": []
+    },
+    {
+      "label": "Toolbox: static contract",
+      "type": "shell",
+      "command": "npm run contract",
+      "problemMatcher": []
+    },
+    {
+      "label": "Toolbox: smoke tests",
+      "type": "shell",
+      "command": "npm run smoke",
+      "problemMatcher": []
+    },
+    {
+      "label": "Toolbox: syntax check",
+      "type": "shell",
+      "command": "npm run check",
+      "problemMatcher": []
+    }
+  ]
+}

@@ -33,35 +33,43 @@ public/scripts/extensions/third-party/sillytavern-toolbox/
 
 ```text
 sillytavern-toolbox/
-├── .github/workflows/verify.yml   # CI：语法检查、静态校验、冒烟测试
+├── .github/workflows/
+│   ├── verify.yml                 # CI：语法检查、静态契约、冒烟测试
+│   └── release.yml                 # 打 tag 后打包 ZIP + sha256 并创建 Release
+├── .vscode/
+│   ├── settings.json
+│   └── tasks.json
 ├── docs/
-│   ├── guide.md                   # 使用指南
-│   └── design.md                  # 设计说明
+│   ├── guide.md                    # 使用指南
+│   └── design.md                   # 设计说明
 ├── i18n/
 │   ├── en.json
 │   └── zh-CN.json
 ├── tests/
-│   ├── smoke.mjs                  # VM 沙箱纯逻辑冒烟测试
-│   └── validate.mjs                # manifest / i18n / CSS / 安全静态校验
+│   ├── contract.mjs                # 版本 / manifest / 必需文件 / 安全写法 / i18n / CSS 静态契约
+│   └── smoke.mjs                   # VM 沙箱纯逻辑冒烟测试
 ├── .gitignore
 ├── CHANGELOG.md
 ├── PLAN.md
-├── config.example.json            # 状态与设置示例
-├── LICENSE                        # AGPL-3.0
-├── manifest.json                  # ST 扩展清单
-├── index.js                       # 面板、状态、设置、对外接口
-├── package.json                   # 测试脚本（无运行时依赖）
-└── style.css                      # 抽屉、卡片、统计块、响应式与主题样式
+├── REVIEW_FIXES.md                 # 自检问题与处理对照
+├── UNVERIFIED.md                   # 未完成事项与阻塞说明（待审）
+├── VERSION.txt                     # 版本单一事实源
+├── config.example.json              # 状态与设置示例
+├── LICENSE                         # AGPL-3.0
+├── manifest.json                   # ST 扩展清单
+├── index.js                        # 面板、状态、设置、对外接口
+├── package.json                    # 测试脚本（无运行时依赖）
+└── style.css                       # 抽屉、卡片、统计块、响应式与主题样式
 ```
 
 ## 开发与校验
 
 ```powershell
-node --check index.js
-npm test
+npm run check      # node --check index.js 语法检查
+npm run contract   # 静态契约测试
+npm run smoke      # VM 沙箱冒烟测试
+npm test           # 契约 + 冒烟
 ```
-
-`npm test` 依次执行 `tests/validate.mjs` 与 `tests/smoke.mjs`。
 
 ## 对外调试接口
 
@@ -80,6 +88,13 @@ ToolboxExtension.getSettings();   // 读取设置副本
 - [设计说明](./docs/design.md)
 - [变更记录](./CHANGELOG.md)
 - [路线图](./PLAN.md)
+- [自检对照](./REVIEW_FIXES.md)
+- [未完成事项](./UNVERIFIED.md)
+
+## 验证状态
+
+- ✅ 本机与 CI 已通过：语法检查、静态契约、纯逻辑冒烟测试。
+- ❌ 真实 SillyTavern 宿主端到端加载与交互尚未验证，详见 [UNVERIFIED.md](./UNVERIFIED.md)。
 
 ## 设计边界
 

@@ -52,7 +52,7 @@ ST 不同版本暴露的上下文字段可能不同，读取统一走防御式�
 
 ## 测试与 CI
 
-- `tests/validate.mjs`：静态校验。
+- `tests/contract.mjs`：静态契约校验。
 - `tests/smoke.mjs`：VM 沙箱加载脚本，覆盖纯逻辑与面板开合接口。
 - `.github/workflows/verify.yml`：在 Node 22 上执行语法检查、静态校验与冒烟测试。
 
