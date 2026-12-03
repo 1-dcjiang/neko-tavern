@@ -626,7 +626,7 @@ class NekoTavernPlugin(NekoPluginBase):
             "status": {"ready": self._ready, "enabled": self._settings.get("enabled", True)},
         }
 
-    @ui.action(label="保存角色卡", tone="primary", refresh_context=True)
+    @ui.action(id="save_card", label="保存角色卡", tone="primary", refresh_context=True)
     async def save_card(self, card: dict[str, Any] | None = None, **_):
         blocked = self._check_enabled()
         if blocked:
@@ -646,7 +646,7 @@ class NekoTavernPlugin(NekoPluginBase):
             return Err(SdkError(str(exc)))
         return Ok(result)
 
-    @ui.action(label="导入酒馆卡", refresh_context=True)
+    @ui.action(id="import_card", label="导入酒馆卡", refresh_context=True)
     async def import_card(self, card_json: str = "", file_path: str = "", **_):
         blocked = self._check_enabled()
         if blocked:
@@ -658,7 +658,7 @@ class NekoTavernPlugin(NekoPluginBase):
             return Err(SdkError(str(exc)))
         return Ok(result)
 
-    @ui.action(label="保存设置", tone="primary", refresh_context=True)
+    @ui.action(id="save_settings", label="保存设置", tone="primary", refresh_context=True)
     async def save_settings(self, config: dict[str, Any] | None = None, **_):
         if not isinstance(config, dict):
             return Err(SdkError("config 必须是对象"))
@@ -682,35 +682,35 @@ class NekoTavernPlugin(NekoPluginBase):
 
     # ── UI action 薄包装：复用 AI 入口逻辑，供面板按钮调用 ─────────────────────
 
-    @ui.action(label="设为当前", refresh_context=True)
+    @ui.action(id="activate_card_ui", label="设为当前", refresh_context=True)
     async def activate_card_ui(self, card_id: str = "", **_):
         return await self.activate_card(card_id=card_id)
 
-    @ui.action(label="删除卡片", tone="danger", refresh_context=True)
+    @ui.action(id="delete_card_ui", label="删除卡片", tone="danger", refresh_context=True)
     async def delete_card_ui(self, card_id: str = "", confirmed: bool = True, **_):
         return await self.delete_card(card_id=card_id, confirmed=confirmed)
 
-    @ui.action(label="加入备注", refresh_context=True)
+    @ui.action(id="add_note_ui", label="加入备注", refresh_context=True)
     async def add_note_ui(self, text: str = "", tag: str = "",
                           pinned: bool = False, card_id: str = "", **_):
         return await self.add_session_note(
             text=text, tag=tag, pinned=pinned, card_id=card_id)
 
-    @ui.action(label="删除备注", tone="danger", refresh_context=True)
+    @ui.action(id="delete_note_ui", label="删除备注", tone="danger", refresh_context=True)
     async def delete_note_ui(self, note_id: str = "", card_id: str = "",
                              confirmed: bool = True, **_):
         return await self.delete_session_note(
             note_id=note_id, card_id=card_id, confirmed=confirmed)
 
-    @ui.action(label="更新好感度", refresh_context=True)
+    @ui.action(id="set_affection_ui", label="更新好感度", refresh_context=True)
     async def set_affection_ui(self, value: int = 0, card_id: str = "", **_):
         return await self.set_affection(value=value, card_id=card_id)
 
-    @ui.action(label="保存话术", refresh_context=True)
+    @ui.action(id="save_snippet_ui", label="保存话术", refresh_context=True)
     async def save_snippet_ui(self, label: str = "", snippet: str = "",
                                card_id: str = "", **_):
         return await self.create_snippet(label=label, snippet=snippet, card_id=card_id)
 
-    @ui.action(label="删除话术", tone="danger", refresh_context=True)
+    @ui.action(id="delete_snippet_ui", label="删除话术", tone="danger", refresh_context=True)
     async def delete_snippet_ui(self, snippet_id: str = "", confirmed: bool = True, **_):
         return await self.delete_snippet(snippet_id=snippet_id, confirmed=confirmed)
