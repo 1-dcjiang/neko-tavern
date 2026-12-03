@@ -668,11 +668,17 @@ class NekoTavernPlugin(NekoPluginBase):
                 continue
             try:
                 if isinstance(default, bool):
-                    updates[key] = _as_bool(config[key], default)
+                    value = _as_bool(config[key], default)
                 else:
-                    updates[key] = int(config[key])
+                    value = int(config[key])
             except (TypeError, ValueError, OverflowError):
                 continue
+            if key in _SETTING_RANGES:
+                low, high = _SETTING_RANGES[key]
+                if not low <= value <= high:
+                    self.logger.warning("配置 %s 超出范围 %d~%d，忽略该值", key, low, high)
+                    continue
+            updates[key] = value
         try:
             await self.config.update({"settings": updates})
         except Exception as exc:  # noqa: BLE001

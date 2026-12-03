@@ -204,6 +204,17 @@ def test_save_settings_persists_and_clamps() -> None:
     assert plugin.config.data["settings"]["max_cards"] == 5
 
 
+def test_save_settings_rejects_out_of_range() -> None:
+    plugin = _make_plugin()
+    _run(plugin.on_startup())
+    saved = _run(plugin.save_settings(config={"max_cards": 99999, "max_snippets": 0}))
+    assert saved.ok is True
+    # 越界项被忽略，未写回宿主配置
+    assert "max_cards" not in plugin.config.data["settings"]
+    assert "max_snippets" not in plugin.config.data["settings"]
+    assert plugin._settings["max_cards"] == 200
+
+
 def test_dashboard_context_shape() -> None:
     plugin = _make_plugin()
     _run(plugin.on_startup())
