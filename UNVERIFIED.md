@@ -25,7 +25,7 @@
 |---|---|---|---|---|
 | U-01 | 真实 N.E.K.O 宿主加载、面板打开、入口触发、档案回读 | A 环境未跑 | 未在真机走完整会话 | 当前不可宣称通过 |
 | U-02 | `.neko-plugin` 产物打包：内部布局、`metadata.toml` sha256 口径、`plugin.meta.json` 生成 | A 工具链缺失 | 已逆向本地样本包；hash 计算范围 / 算法未核实，本地无 `neko-plugin` CLI | 打包脚本未落地，产物未验证 |
-| U-03 | i18n 双语键一致性自动校验 | 工程缺口 | 未接入 CI 校验 | 当前靠人工对照 |
+| U-03 | i18n 双语键一致性自动校验 | 工程缺口 | 已接入 `scripts/check_consistency.py` 并在 CI 执行 | 已关闭（0.2.1） |
 | U-04 | V3 角色卡额外字段（别名 / 资产 / 分组开场白等）映射 | 范围裁剪 | 已在导入层记入 `meta.skipped_fields` | 未映射，见 v0.2.0 路线图 |
 | U-05 | 向 N.E.K.O 官方市场提交收录 | C 外部副作用 | 未尝试 | 由仓库所有者本人处理；提交前需先解除 U-01 / U-02 |
 
@@ -38,7 +38,7 @@
 - **要验证什么**：宿主扫描 `plugin.toml` 后无异常；面板在 dashboard 上下文可见；角色卡增删改 / 激活、档案好感度与备注、话术增删、设置保存刷新后回读；导入一张真实 ST 卡组后字段落库。
 - **为什么测试不够**：假 SDK 未覆盖真实的模块加载、装饰器扫描、UI 组件渲染、`store` 序列化与宿主模型通道装配。
 - **阻塞事实**：本轮未在运行中的 N.E.K.O 便携版里以源码目录或产物包方式安装并观察会话；本机未安装 `neko-plugin` CLI，REST 开发接口需经宿主 WS/鉴权通道，未在未授权重启宿主的情况下直连。
-- **已做的替代**：插件层在假 SDK 下跑通生命周期与全部入口 / 动作；字段读取做防御式定界与上限钳制；`plugin.toml` / SDK 属性 / 装饰器 / `tone` / 动作 id 已对照本机已装插件源码与宿主二进制字符串逐条核对。
+- **已做的替代**：插件层在假 SDK 下跑通生命周期与全部入口 / 动作；字段读取做防御式定界与上限钳制；`plugin.toml` / SDK 属性 / 装饰器 / `tone` / 动作 id 已对照本机已装插件源码与宿主二进制字符串逐条核对。0.2.1 起另对照真实插件源码核实两条契约并修正：① `store.get/set` 返回 Result（`is_ok()` / `value`，见 `better_web_search`），假 store 已改为同形态；② `@ui.action` 必须叠加 `@plugin_entry` 才会被宿主注册（官方指南 39 与 `card_master` / `better_web_search` 均如此），已全量补齐并由一致性脚本 AST 校验。
 - **真机加载路径（已逆向，待执行）**：开发者模式注册源码目录，配置文件为用户数据目录 `plugin-development.json`，结构 `{"enabled": true, "registrations": [...]}`；每条记录字段为 `registration_id` / `plugin_id` / `source_dir` / `revision`（可选），`source_dir` 必须是绝对路径，未知字段拒收、`plugin_id` 重复拒收；源码目录名须与 `plugin.id`、`entry` 包名一致（本插件均为 `neko_tavern`）。等价入口为后端 `POST /plugins/development/registrations`（body `{source_dir, registration_id?, revision?}`）。注册后在插件详情页 Reload，必要时重启宿主。
 - **解除条件**：一个可运行的 N.E.K.O 实例；以源码目录开发者注册或 `.neko-plugin` 产物加载本插件；一次可观察的会话。
 - **通过判据**：① 宿主日志无加载异常；② 面板可见且四标签可切换；③ 新增卡片 / 备注刷新后仍在；④ 导入卡组字段正确落库；⑤ 设置项回显新值。

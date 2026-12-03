@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import ast
 import json
 import re
 import sys
@@ -91,6 +92,47 @@ def main() -> int:
         for suffix in ("name", "description"):
             check(f"entry.{entry_id}.{suffix}" in referenced,
                   f"入口 {entry_id} 未通过 tr() 引用 entry.{entry_id}.{suffix}")
+
+    # 装饰器契约（AST）：@ui.action 必须叠 @plugin_entry 且 id 一致；入口 id 唯一且形态合法
+    seen_ids: set[str] = set()
+    for node in ast.walk(ast.parse(init_text)):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        decs: dict[str, ast.Call] = {}
+        for dec in node.decorator_list:
+            if not isinstance(dec, ast.Call):
+                continue
+            if isinstance(dec.func, ast.Attribute) and dec.func.attr in ("action", "context"):
+                decs[dec.func.attr] = dec
+            elif isinstance(dec.func, ast.Name) and dec.func.id == "plugin_entry":
+                decs["plugin_entry"] = dec
+
+        def _dec_id(call: ast.Call) -> str | None:
+            for kw in call.keywords:
+                if kw.arg == "id" and isinstance(kw.value, ast.Constant):
+                    return str(kw.value.value)
+            return None
+
+        if "action" in decs and "plugin_entry" not in decs:
+            failures.append(f"{node.name}: @ui.action 未叠加 @plugin_entry，宿主不会注册该入口")
+        if "context" in decs and "plugin_entry" not in decs:
+            # context 由 @ui.context 单独注册，属正常形态；但 id 必须在面板声明里
+            ctx_id = _dec_id(decs["context"])
+            panels = plugin.get("ui", {}).get("panel", [])
+            check(any(p.get("context") == ctx_id for p in panels),
+                  f"{node.name}: @ui.context id={ctx_id} 未被任何 [[plugin.ui.panel]] 引用")
+        if "action" in decs and "plugin_entry" in decs:
+            action_id = _dec_id(decs["action"])
+            entry_id = _dec_id(decs["plugin_entry"])
+            check(action_id is not None, f"{node.name}: @ui.action 缺少显式 id")
+            check(action_id == entry_id,
+                  f"{node.name}: @ui.action id={action_id} 与 @plugin_entry id={entry_id} 不一致")
+        if "plugin_entry" in decs:
+            entry_id = _dec_id(decs["plugin_entry"])
+            check(bool(entry_id) and re.fullmatch(r"[a-z][a-z0-9_]*", entry_id or "") is not None,
+                  f"{node.name}: 入口 id 非法：{entry_id}")
+            check(entry_id not in seen_ids, f"入口 id 重复：{entry_id}")
+            seen_ids.add(entry_id or "")
 
     # 设置键对齐：plugin.toml [settings] 与 __init__.py DEFAULT_SETTINGS
     match = re.search(r"DEFAULT_SETTINGS:\s*dict\[str, Any\]\s*=\s*\{(.*?)\}", init_text, re.S)

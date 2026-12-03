@@ -45,24 +45,47 @@ class FakeConfig:
         return dict(self.data)
 
 
-class FakeStore:
-    def __init__(self):
-        self.data: dict = {}
+class _StoreResult:
+    """镜像真实 SDK 的 Result 形态：``is_ok()`` 方法 + ``value`` / ``error``。
 
-    async def get(self, key):
-        return self.data.get(key)
+    真实 ``store.get/set`` 返回的是它而不是原值；假 SDK 若直接返回原值，
+    会把"把 Result 当原值用"这类数据丢失 bug 完全遮住。
+    """
+
+    def __init__(self, value=None, error=None):
+        self.value = value
+        self.error = error
+
+    def is_ok(self) -> bool:
+        return self.error is None
+
+
+class FakeStore:
+    def __init__(self, data: dict | None = None, fail_reads=False, fail_writes=False):
+        self.data: dict = dict(data or {})
+        self.fail_reads = fail_reads
+        self.fail_writes = fail_writes
+        self.enabled = True
+
+    async def get(self, key, default=None):
+        if self.fail_reads:
+            return _StoreResult(error="store read failed")
+        return _StoreResult(value=self.data.get(key, default))
 
     async def set(self, key, value):
+        if self.fail_writes:
+            return _StoreResult(error="store write failed")
         self.data[key] = value
+        return _StoreResult(value=None)
 
     async def dump(self):
         return dict(self.data)
 
 
-def _make_plugin() -> NekoTavernPlugin:
+def _make_plugin(store: FakeStore | None = None) -> NekoTavernPlugin:
     plugin = NekoTavernPlugin(ctx=None)
     plugin.config = FakeConfig()
-    plugin.store = FakeStore()
+    plugin.store = store if store is not None else FakeStore()
     plugin.logger = FakeLogger()
     plugin.i18n = FakeI18n()
     plugin.report_status = lambda _payload: None
@@ -318,3 +341,104 @@ def test_panel_import_card_activates_imported() -> None:
     assert plugin._store.active_card()["name"] == "露娜"
     meta = imported.value["meta"]
     assert meta["worldbook_disabled"] == 0
+
+
+# ── 持久化契约回归：store.get/set 返回 Result，不能当原值用 ──────────────────
+
+def test_state_survives_restart_through_result_store() -> None:
+    """深审问题①：Result 被当原值 → 重启后读成空库。重启后必须能读回旧卡。"""
+    store = FakeStore()
+    first = _make_plugin(store)
+    _run(first.on_startup())
+    created = _run(first.create_card(name="露娜", description="月之少女"))
+    assert created.ok is True
+    _run(first.set_affection(value=42))
+    assert store.data["state"]["cards"][0]["name"] == "露娜"
+
+    # 模拟重启：同一个 store，新插件实例
+    rebooted = _make_plugin(store)
+    startup = _run(rebooted.on_startup())
+    assert startup.ok is True
+    assert startup.value["cards"] == 1
+    cards = _run(rebooted.list_cards())
+    assert cards.value["count"] == 1
+    assert cards.value["cards"][0]["name"] == "露娜"
+    assert cards.value["cards"][0]["affection"] == 42
+    assert rebooted._persist_error is None
+
+
+def test_failed_state_load_blocks_writes_instead_of_clobbering() -> None:
+    """深审问题①：读失败时若按空库启动，下一次写入会覆盖旧存档。必须拒绝写入。"""
+    old_state = {"active_card_id": "c_old", "cards": [{"id": "c_old", "name": "旧卡"}], "snippets": []}
+    store = FakeStore(data={"state": old_state}, fail_reads=True)
+    plugin = _make_plugin(store)
+    _run(plugin.on_startup())
+
+    assert plugin._persist_error is not None
+    blocked = _run(plugin.create_card(name="新卡"))
+    assert blocked.ok is False
+    assert "覆盖" in blocked.error.message
+    # 旧存档原样保留，没有被空库覆盖
+    assert store.data["state"] == old_state
+    # 读入口仍可用：用户至少还能导出
+    assert _run(plugin.list_cards()).ok is True
+    assert _run(plugin.export_cards()).ok is True
+
+
+def test_corrupt_state_shape_blocks_writes() -> None:
+    store = FakeStore(data={"state": ["not", "a", "dict"]})
+    plugin = _make_plugin(store)
+    _run(plugin.on_startup())
+    assert plugin._persist_error is not None
+    assert _run(plugin.activate_card(card_id="x")).ok is False
+    assert store.data["state"] == ["not", "a", "dict"]
+
+
+def test_failed_write_surfaces_error() -> None:
+    store = FakeStore(fail_writes=True)
+    plugin = _make_plugin(store)
+    _run(plugin.on_startup())
+    result = _run(plugin.create_card(name="露娜"))
+    assert result.ok is False
+    assert "写入持久化存储失败" in result.error.message
+
+
+def test_missing_store_blocks_writes() -> None:
+    plugin = _make_plugin()
+    plugin.store = None
+    _run(plugin.on_startup())
+    assert plugin._persist_error is not None
+    assert _run(plugin.create_card(name="露娜")).ok is False
+
+
+def test_every_ui_action_is_a_registered_entry() -> None:
+    """深审问题②：@ui.action 方法必须叠 @plugin_entry，否则宿主不注册、面板按钮无入口。"""
+    import ast
+
+    source = (ROOT / "neko_tavern" / "__init__.py").read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    problems = []
+    seen_ids = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        kinds = {}
+        for dec in node.decorator_list:
+            if not isinstance(dec, ast.Call):
+                continue
+            if isinstance(dec.func, ast.Attribute) and dec.func.attr in ("action", "context"):
+                kinds[dec.func.attr] = dec
+            elif isinstance(dec.func, ast.Name) and dec.func.id == "plugin_entry":
+                kinds["plugin_entry"] = dec
+        if "action" in kinds and "plugin_entry" not in kinds:
+            problems.append(f"{node.name}: @ui.action 缺少 @plugin_entry")
+        if "plugin_entry" in kinds:
+            pid = None
+            for kw in kinds["plugin_entry"].keywords:
+                if kw.arg == "id" and isinstance(kw.value, ast.Constant):
+                    pid = kw.value.value
+            if pid in seen_ids:
+                problems.append(f"{node.name}: 入口 id 重复 {pid}")
+            seen_ids.add(pid)
+    assert not problems, problems
+    assert seen_ids >= {"save_card", "import_card", "save_settings", "activate_card_ui"}

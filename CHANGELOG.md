@@ -2,6 +2,18 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 风格，版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [0.2.1] - 2026-12-03
+
+### Fixed
+
+- **严重：重启后角色库读成空并覆盖旧存档。** 真实 SDK 的 `store.get` / `store.set` 返回 Result 对象（`is_ok()` / `value`），而 0.2.0 把返回值当原值直接喂给仓库层，`_repair` 判定非字典后按空库启动；之后任何一次写入都会用空库覆盖磁盘上的旧存档。现按 Result 契约解包（兼容 `is_ok()` 与 `ok` 两种形态），并新增写入保护：
+  - 读取失败、状态格式异常、宿主未提供 store 时，标记为「不可信」并**拒绝所有写操作**，错误信息直接说明原因；读入口（列出 / 导出）保持可用，便于抢救数据。
+  - `store.set` 失败会作为 `Err` 返回给调用方，不再静默吞掉。
+  - 写入口统一走 `_check_writable()`（启用 + 持久化可信），避免内存态与磁盘态分叉后仍显示"保存成功"。
+- **严重：11 个面板按钮无入口、点击无反应。** `@ui.action` 装饰的方法没有叠加 `@plugin_entry`，宿主注册入口依赖 `@plugin_entry` 写入的事件元数据，因此这些方法从未被注册。现全部按官方顺序叠加（`@ui.action` 在上、`@plugin_entry(kind="action")` 在下、id 一致），补齐 22 个 i18n 键。
+- **测试假 SDK 失真**：原 `FakeStore.get/set` 直接返回原值，与真实 SDK 不符，导致上述数据丢失缺陷在 48 项测试全绿的情况下漏检。现假 store 返回与真实 SDK 一致的 Result 形态，并新增 6 项回归测试（重启读回、读失败拒写且旧存档原样保留、状态格式异常拒写、写失败报错、无 store 拒写、装饰器叠加静态校验）。
+- **一致性脚本**新增 AST 级装饰器契约检查：`@ui.action` 必须叠加 `@plugin_entry` 且 id 一致；`@ui.context` 的 id 必须被某个 `[[plugin.ui.panel]]` 引用；入口 id 唯一且形态合法。
+
 ## [0.2.0] - 2026-12-03
 
 ### Added
