@@ -13,6 +13,7 @@ import {
   ActionButton,
   Field,
   Alert,
+  Inline,
   Select,
   EmptyState,
   useLocalState,
@@ -73,13 +74,25 @@ type State = {
   cards: Brief[]
   active: Card | null
   snippets: Snippet[]
+  theater_links: Record<string, { card_id: string; story_id: string; title: string; updated_at: number }>
   status: { ready: boolean; enabled: boolean }
+}
+
+type TheaterStory = {
+  story_id: string
+  title: string
+  author: string
+  memory_only: boolean
+  background: string
+  catgirl_identity: string
+  player_identity: string
 }
 
 const TABS = [
   { value: "cards", label: "角色卡" },
   { value: "session", label: "会话档案" },
   { value: "snippets", label: "话术" },
+  { value: "theater", label: "小剧场" },
   { value: "settings", label: "设置" },
 ]
 
@@ -167,6 +180,8 @@ export default function Panel(props: PluginSurfaceProps<State>) {
   const [cfgConfirm, setCfgConfirm] = useLocalState("c_confirm", () => state.config?.confirm_destructive ?? true)
   const [cfgWorld, setCfgWorld] = useLocalState("c_world", () => state.config?.include_worldbook_in_persona ?? true)
   const [cfgExample, setCfgExample] = useLocalState("c_example", () => state.config?.include_example_in_persona ?? false)
+  const [theaterStories, setTheaterStories] = useLocalState("th_stories", () => [] as TheaterStory[])
+  const [theaterMsg, setTheaterMsg] = useLocalState("th_msg", () => "")
 
   const saveCard = findAction("save_card")
   const importCard = findAction("import_card")
@@ -178,6 +193,9 @@ export default function Panel(props: PluginSurfaceProps<State>) {
   const setSummaryAct = findAction("set_summary_ui")
   const saveSnippet = findAction("save_snippet_ui")
   const deleteSnippet = findAction("delete_snippet_ui")
+  const sendToTheater = findAction("send_to_theater")
+  const theaterStoriesAct = findAction("theater_stories")
+  const rememberSummaryAct = findAction("remember_theater_summary")
   const saveSettings = findAction("save_settings")
 
   const cardPayload = {
@@ -197,6 +215,29 @@ export default function Panel(props: PluginSurfaceProps<State>) {
   const cardName = (id: string | null) => {
     if (!id) return "全局"
     return state.cards.find((c) => c.id === id)?.name ?? id
+  }
+
+  const loadTheaterStories = async () => {
+    setTheaterMsg("")
+    if (!theaterStoriesAct) return
+    try {
+      const res = await theaterStoriesAct.call({})
+      const stories = res?.value?.stories ?? res?.stories ?? []
+      setTheaterStories(Array.isArray(stories) ? stories : [])
+    } catch (err) {
+      setTheaterMsg(err instanceof Error ? err.message : "读取剧场剧本失败")
+    }
+  }
+
+  const sendActiveCardToTheater = async () => {
+    setTheaterMsg("")
+    if (!sendToTheater) return
+    try {
+      await sendToTheater.call({ card_id: active?.id ?? "" })
+      setTheaterMsg("已送入小剧场；到本体小剧场入口即可进入演绎。")
+    } catch (err) {
+      setTheaterMsg(err instanceof Error ? err.message : "送入小剧场失败")
+    }
   }
 
   return (
@@ -224,12 +265,20 @@ export default function Panel(props: PluginSurfaceProps<State>) {
                     <Text color="muted">
                       {(c.tags ?? []).join(", ") || "无标签"} · 备注 {c.note_count} · 世界书 {c.worldbook_count}
                     </Text>
-                    <ActionButton
-                      action={activateCard ?? fallbackAction("activate_card_ui")}
-                      values={{ card_id: c.id }}
-                    >
-                      {state.active_card_id === c.id ? "当前角色" : "设为当前"}
-                    </ActionButton>
+                    <Inline gap={2} wrap>
+                      <ActionButton
+                        action={activateCard ?? fallbackAction("activate_card_ui")}
+                        values={{ card_id: c.id }}
+                      >
+                        {state.active_card_id === c.id ? "当前角色" : "设为当前"}
+                      </ActionButton>
+                      <ActionButton
+                        action={deleteCard ?? fallbackAction("delete_card_ui")}
+                        values={{ card_id: c.id, confirmed: true }}
+                      >
+                        删除
+                      </ActionButton>
+                    </Inline>
                   </Stack>
                 </Field>
               ))}
@@ -429,6 +478,60 @@ export default function Panel(props: PluginSurfaceProps<State>) {
             ))}
           </Stack>
         </Card>
+      )}
+
+      {tab === "theater" && (
+        <Grid>
+          <Card title="送入小剧场">
+            <Stack>
+              <Text color="muted">
+                把当前角色卡转为原生小剧场剧本并导入；演绎流程、会话历史与记忆隔离由剧场原生引擎保证，不写入宿主本体记忆。
+              </Text>
+              <ActionButton
+                action={sendToTheater ?? fallbackAction("send_to_theater")}
+                values={{ card_id: active?.id ?? "" }}
+                tone="primary"
+              >
+                送入小剧场
+              </ActionButton>
+              {theaterMsg && <Alert variant="info" title="状态">{theaterMsg}</Alert>}
+              {state.theater_links && Object.keys(state.theater_links).length > 0 && (
+                <Field label="已送入的角色">
+                  <Stack>
+                    {Object.values(state.theater_links).map((link) => (
+                      <Text key={link.story_id} color="muted">
+                        {link.title} · 剧本 {link.story_id}
+                      </Text>
+                    ))}
+                  </Stack>
+                </Field>
+              )}
+            </Stack>
+          </Card>
+
+          <Card title="剧场已有剧本">
+            <Stack>
+              <Text color="muted">读取原生小剧场里已安装的剧本及其角色身份（只读，不改动剧场）。</Text>
+              <Inline gap={2} wrap>
+                <button type="button" style={secondaryBtn} onClick={loadTheaterStories}>
+                  读取剧场剧本
+                </button>
+              </Inline>
+              {theaterStories.length === 0 && (
+                <EmptyState icon="folder" title="暂无剧本" description="读取后在此列出小剧场已有剧本与角色身份。" />
+              )}
+              {theaterStories.map((story) => (
+                <Field key={story.story_id} label={story.title || story.story_id}>
+                  <Stack>
+                    <Text color="muted">角色：{story.catgirl_identity || "—"}</Text>
+                    <Text color="muted">玩家：{story.player_identity || "—"}</Text>
+                    {story.memory_only && <Text color="muted">仅记忆摘要（剧本包未安装）</Text>}
+                  </Stack>
+                </Field>
+              ))}
+            </Stack>
+          </Card>
+        </Grid>
       )}
 
       {tab === "settings" && (

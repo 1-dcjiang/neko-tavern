@@ -13,7 +13,9 @@
 | 领域模型 | `tavern_model.py` | 字段定界、标签白名单、构造 / 更新卡片、人设装配、搜索 | 否，可单测 |
 | 仓库层 | `tavern_store.py` | 在普通 dict 上做 CRUD、上限钳制、解绑；业务错误抛 `StoreError` | 否 |
 | 导入器 | `card_importer.py` | ST V1/V2/V3 JSON 与 PNG tEXt 解析、字段映射、不兼容字段记录 | 否 |
-| 插件入口 | `__init__.py` | 生命周期、配置加载 / 持久化、`@plugin_entry`、`@ui.context` / `@ui.action`；把仓库结果翻译成 `Ok/Err` | 是 |
+| 剧场转换层 | `theater_pack.py` | ST 卡 → Numeric v2.2 剧本包纯逻辑装配；剧场剧本摘要抽取（反向读取） | 否，可单测 |
+| 剧场客户端 | `theater_client.py` | 对宿主 `theater-numeric` 既有 HTTP 接口的薄封装；urllib 同步实现，CSRF token 缓存 | 否 |
+| 插件入口 | `__init__.py` | 生命周期、配置加载 / 持久化、`@plugin_entry`、`@llm_tool`、`@ui.context` / `@ui.action`；把仓库结果翻译成 `Ok/Err` | 是 |
 
 分层原则：纯逻辑层不 import SDK，便于在无宿主环境下用假 SDK 单测；插件层只做参数校验、SDK 交互与结果包装。
 
@@ -47,6 +49,7 @@
 - 启动时 `store.get("state")` 读取；损坏 / 缺失字段由 `TavernStore._repair` 归一到空库形态，不抛异常。
 - 任何写操作后 `store.set("state", self._store.dump())` 持久化。
 - 设置独立存于宿主 `config` 的 `settings` 段；`config.dump` 读取合并默认值，`config.update` 写回。
+- `theater_links`：记录 `card_id ↔ {story_id, title, updated_at}` 的送入映射；删除角色卡时同步清理对应映射。
 
 ## 配置项与钳制
 
@@ -73,6 +76,41 @@
 5. 示例对话（mes_example）——受 `include_example` 控制
 
 返回 `{name, system_prompt, persona_text, worldbook_entries, greeting}`；`greeting` 取开场白，无则回退首条备选开场白。无激活角色时返回空人设，不编造设定。
+
+## 小剧场补齐层
+
+定位与边界：
+
+- 复用宿主原生 `theater-numeric` 独立会话引擎完成角色扮演演绎与记忆隔离；插件侧承担 ST 卡 → v2.2 剧本导入、卡组 / 世界书 / 话术 / 好感档案管理、反向读取剧场已有剧本角色。
+- **零改动底线**：不改宿主后端与剧场前端页面；插件只调用剧场既有 HTTP 接口，不依赖主程序补丁。演绎全文与隐藏数值由剧场后端归档，插件不把人设 push 进本体上下文、不写本体记忆。
+
+模块：
+
+- `theater_pack.py`：`build_numeric_package(card, snippets)` 纯装配；`summarize_story(story)` 抽取面板展示身份（反向读取用）。
+- `theater_client.py`：标准库 urllib，空 `ProxyHandler({})` 绕系统代理；同步方法由入口 `asyncio.to_thread` 调入；CSRF token 从 `/api/config/page_config` 取并缓存，写请求带 `X-CSRF-Token` 与同源 `Origin` / `Referer`。
+
+ST 卡 → v2.2 包映射：
+
+| ST 字段 | v2.2 包字段 |
+|---|---|
+| `id` | `meta.story_id`（派生 `tv_<id>`） |
+| `name` | `meta.title`、`intro.catgirl_identity` 前缀、起始幕 `chapter` |
+| `creator` | `meta.author` |
+| `scenario` + 常驻世界书条目 | `intro.background` |
+| `description` + `personality` | `intro.catgirl_identity` 主体、`catgirl_binding.role_overlay` |
+| `first_mes` / `greetings[0]` | 起始幕 `story_beat.summary` |
+| 话术片段 | 汇入 `intro.background` |
+| 固定数值 | `metric_schema.affection`（0..100，隐藏） |
+
+兜底结构：单个起始幕 + 双宽松结局（亲近 / 距离，按好感度 70 阈值分流）。
+
+契约截断：后端 Actor 单字段上限 384 token；计数在 tiktoken 可用时按 BPE，不可用时按 UTF-8 字节加权启发式，且 BPE token 数不超过输入字节数。转换层按 UTF-8 字节预算 320 设限并在完整字符边界截断；背景逐条累加预算，首块超预算截断、后续块超预算跳过。
+
+剧场入口（仅面板动作，不挂 `@llm_tool`）：
+
+- `send_to_theater`：取当前卡 → 转包 → import → upsert 映射 → 持久化。
+- `theater_stories`：合并 installed + memory 剧本摘要，反向读取既有剧本与角色身份（只读）。
+- `remember_theater_summary`：把演绎后的公开关系摘要存回插件私有档案，不进本体日常记忆。
 
 ## 文本与标签约定
 
@@ -105,10 +143,17 @@
 
 ## 入口与面板
 
-- **AI 入口**（`@plugin_entry`）：`list_cards`、`get_card`、`create_card`、`update_card`、`delete_card`、`activate_card`、`import_st_card`、`export_cards`、`get_active_persona`、`add_session_note`、`list_session_notes`、`delete_session_note`、`set_affection`、`list_snippets`、`create_snippet`、`delete_snippet`。
+- **模型可主动调用的工具**（`@llm_tool`，同时叠 `@plugin_entry`）：`tavern_list_cards`（列卡）、`tavern_get_card`（读完整设定）、`tavern_active_persona`（装配当前角色人设）、`tavern_session_notes`（会话档案）、`tavern_list_snippets`（话术）。这些入口注册进宿主 `ToolRegistry`，模型在开场或角色扮演时按需从插件私有库取用；工具名带 `tavern_` 前缀避免与其他插件撞名。
+- **仅 `@plugin_entry` 的入口**（面板 / 插件间调用，不暴露给模型主动写）：`create_card`、`update_card`、`delete_card`、`activate_card`、`import_st_card`、`export_cards`、`add_session_note`、`delete_session_note`、`set_affection`、`set_session_summary`、`create_snippet`、`delete_snippet`。
 - **面板上下文**（`@ui.context(id="dashboard")`）：返回当前设置、激活角色、卡片简表、话术列表与状态。
-- **面板动作**（`@ui.action`）：`save_card`、`import_card`、`save_settings`，以及复用 AI 入口逻辑的薄包装（激活 / 删除卡片、加 / 删备注、更新好感度、保存 / 删除话术）。
-- 面板为 hosted-tsx，四标签页：角色卡 / 会话档案 / 话术 / 设置。
+- **面板动作**（`@ui.action`）：`save_card`、`import_card`、`save_settings`，复用 AI 入口逻辑的薄包装（激活 / 删除卡片、加 / 删备注、更新好感度、保存 / 删除话术），以及剧场补齐动作 `send_to_theater`、`theater_stories`、`remember_theater_summary`。
+- 面板为 hosted-tsx，五标签页：角色卡 / 会话档案 / 话术 / 小剧场 / 设置。
+
+## 记忆隔离
+
+- 角色扮演产生的人设、档案备注、好感度、关系摘要、话术等全部存放在插件私有存储（`self._store` / 插件私有 `store.db`），按角色卡独立存档。
+- 不读写宿主本体记忆：不调用本体记忆召回 / 写入接口，也不主动把角色人设推送进宿主上下文（`push_message` 注入），避免酒馆角色信息污染本体陪伴记忆。
+- 模型需要角色设定时，通过上述 `@llm_tool` 入口从插件私有库按需取用；工具返回作为工具结果，不直接沉淀为本体持久记忆。
 
 ## 国际化
 
@@ -121,11 +166,12 @@
 - `test_model.py`：定界、标签白名单、人设装配、搜索。
 - `test_store.py`：dict CRUD、档案、话术、上限、解绑。
 - `test_importer.py`：V1/V2/V3 JSON、PNG tEXt 内嵌卡、错误分支。
-- `test_smoke.py`：生命周期、入口链路、面板动作、设置、破坏性确认、面板上下文。
+- `test_theater_pack.py`：v2.2 契约结构、字段映射、身份名不冲突、话术并入背景、空卡兜底、超长素材字节预算截断、剧本摘要抽取。
+- `test_smoke.py`：生命周期、入口链路、面板动作、设置、破坏性确认、面板上下文；并以 AST 校验只读 / 人设入口双挂 `@llm_tool`、工具名前缀唯一，写操作不暴露给模型。
 - 本地校验：`python -m pytest -q`、`python -m ruff check .`。
 
 ## 边界与后续
 
 - 世界书条目当前仅常驻条目入人设；按触发词 / 关键词条件触发留待后续版本。
-- 档案 `summary` 字段已预留并随档案保存，自动摘要整理与条目编辑留待 v0.2.0。
-- 真机宿主加载、面板交互与 `.neko-plugin` 产物安装尚未在本机验证，见仓库根 `UNVERIFIED.md`。
+- 剧场会话演绎（start → input → end）当前从原生剧场页面进入；是否在插件面板内代发玩家输入 / 结束会话，范围待后续定。
+- 后端契约离线编译（满卡 / 空卡）与在线导入、反向读取已通过；插件进程内经面板动作触发的真实出站与真实模型回合，待真机面板内复验。

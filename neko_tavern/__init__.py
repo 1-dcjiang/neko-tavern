@@ -2,10 +2,17 @@
 
 边界：本插件不另起模型后端、不独立聊天；对话仍走 N.E.K.O 宿主通道，
 插件负责角色卡 / 世界书条目 / 快捷话术的持久化管理，以及当前角色人设装配。
+
+记忆隔离：角色扮演产生的人设、档案备注、好感度、关系摘要、话术等全部存放在
+本插件私有存储（``self._store`` / 插件私有 store.db），按角色卡独立存档；
+不读写宿主本体记忆（不调用本体记忆召回/写入接口），也不主动把角色人设推送进
+宿主上下文，避免酒馆角色信息污染本体陪伴记忆。模型需要角色设定时，通过
+``@llm_tool`` 入口从本插件私有库按需取用。
 """
 
 from __future__ import annotations
 
+import asyncio
 import os
 from typing import Any
 
@@ -15,13 +22,14 @@ from plugin.sdk.plugin import (
     Ok,
     SdkError,
     lifecycle,
+    llm_tool,
     neko_plugin,
     plugin_entry,
     tr,
     ui,
 )
 
-from . import card_importer
+from . import card_importer, theater_client, theater_pack
 from . import tavern_model as model
 from .tavern_store import StoreError, TavernStore
 
@@ -66,6 +74,8 @@ class NekoTavernPlugin(NekoPluginBase):
         self._settings: dict[str, Any] = dict(DEFAULT_SETTINGS)
         self._store = TavernStore()
         self._ready = False
+        # 剧场后端客户端：只调用宿主 theater-numeric 既有接口，独立会话/隔离由原生引擎保证
+        self._theater = theater_client.TheaterClient()
         # 非 None 表示持久化状态未能可信地读到，此时禁止一切写入，防止用空库覆盖旧存档
         self._persist_error: str | None = "插件尚未完成启动初始化"
 
@@ -256,6 +266,22 @@ class NekoTavernPlugin(NekoPluginBase):
 
     # ── AI 入口：角色卡 ──────────────────────────────────────────────────
 
+    @llm_tool(
+        name="tavern_list_cards",
+        description=tr(
+            "entry.list_cards.description",
+            default=(
+                "列出本插件保存的角色卡（名称、标签、好感度、备注数、世界书条目数）。"
+                "用户想查看已建角色、切换角色前浏览时调用；query 可按名称/标签/描述过滤。"
+            ),
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "可选过滤词，匹配名称/标签/描述"},
+            },
+        },
+    )
     @plugin_entry(
         id="list_cards",
         name=tr("entry.list_cards.name", default="列出角色卡"),
@@ -285,6 +311,22 @@ class NekoTavernPlugin(NekoPluginBase):
             "count": len(cards),
         })
 
+    @llm_tool(
+        name="tavern_get_card",
+        description=tr(
+            "entry.get_card.description",
+            default=(
+                "读取一张角色卡的完整字段（描述/性格/场景/开场白/示例对话/世界书条目/话术等）。"
+                "不传 card_id 时返回当前激活角色卡。"
+            ),
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "card_id": {"type": "string", "description": "角色卡 id，留空取当前激活角色"},
+            },
+        },
+    )
     @plugin_entry(
         id="get_card",
         name=tr("entry.get_card.name", default="读取角色卡"),
@@ -511,6 +553,23 @@ class NekoTavernPlugin(NekoPluginBase):
             "count": len(self._store.list_cards()),
         })
 
+    @llm_tool(
+        name="tavern_active_persona",
+        description=tr(
+            "entry.get_active_persona.description",
+            default=(
+                "装配当前激活角色的人设（描述/性格/场景/常驻世界书/可选示例对话/系统提示）。"
+                "开始角色扮演、或用户要求代入当前角色时调用；返回 persona_text 供模型采用角色口吻。"
+                "人设只来自本插件私有角色库，没有激活角色时返回空人设，不要编造角色设定。"
+            ),
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "include_example": {"type": "boolean", "description": "是否把示例对话纳入人设，默认取设置"},
+            },
+        },
+    )
     @plugin_entry(
         id="get_active_persona",
         name=tr("entry.get_active_persona.name", default="取当前角色人设"),
@@ -586,6 +645,19 @@ class NekoTavernPlugin(NekoPluginBase):
             return Err(SdkError(str(exc)))
         return Ok({"note": note})
 
+    @llm_tool(
+        name="tavern_session_notes",
+        description=tr(
+            "entry.list_session_notes.description",
+            default="读取指定角色（默认当前角色）的会话档案：好感度、摘要、备注列表。",
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "card_id": {"type": "string", "description": "目标角色卡 id，留空取当前角色"},
+            },
+        },
+    )
     @plugin_entry(
         id="list_session_notes",
         name=tr("entry.list_session_notes.name", default="读取角色会话档案"),
@@ -710,6 +782,19 @@ class NekoTavernPlugin(NekoPluginBase):
 
     # ── AI 入口：话术片段 ─────────────────────────────────────────────────
 
+    @llm_tool(
+        name="tavern_list_snippets",
+        description=tr(
+            "entry.list_snippets.description",
+            default="列出快捷话术片段；可按角色卡过滤，不传返回全部（含全局话术）。",
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "card_id": {"type": "string", "description": "只看挂在该角色卡上的话术，留空返回全部"},
+            },
+        },
+    )
     @plugin_entry(
         id="list_snippets",
         name=tr("entry.list_snippets.name", default="列出话术片段"),
@@ -799,6 +884,142 @@ class NekoTavernPlugin(NekoPluginBase):
             return Err(SdkError(str(exc)))
         return Ok({"deleted": snippet_id})
 
+    # ── 小剧场补齐层：复用原生 theater-numeric 独立会话引擎 ──────────────────
+
+    async def _theater_character_id(self) -> str:
+        data = await asyncio.to_thread(self._theater.list_stories)
+        return str(data.get("character_id") or "")
+
+    @ui.action(
+        id="send_to_theater",
+        label=tr("ui.send_to_theater.label", default="送入小剧场"),
+        tone="primary",
+        refresh_context=True,
+    )
+    @plugin_entry(
+        id="send_to_theater",
+        name=tr("entry.send_to_theater.name", default="送入小剧场"),
+        description=tr(
+            "entry.send_to_theater.description",
+            default=(
+                "仅供面板调用：把当前角色卡转为 Numeric v2.2 剧本并导入原生小剧场；"
+                "演绎流程与记忆隔离由剧场原生引擎保证，不写入宿主本体记忆。"
+            ),
+        ),
+        kind="action",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "card_id": {"type": "string", "description": "角色卡 id，留空取当前激活角色"},
+            },
+        },
+    )
+    async def send_to_theater(self, card_id: str = "", **_):
+        blocked = self._check_writable()
+        if blocked:
+            return Err(SdkError(blocked))
+        try:
+            target = self._get_active_id(card_id)
+            card = self._store.get_card(target)
+        except StoreError as exc:
+            return Err(SdkError(str(exc)))
+
+        package = theater_pack.build_numeric_package(
+            card, snippets=self._store.list_snippets(card["id"])
+        )
+        try:
+            result = await asyncio.to_thread(self._theater.import_package, package)
+        except theater_client.TheaterClientError as exc:
+            return Err(SdkError(str(exc)))
+        if not result.get("ok"):
+            return Err(SdkError(f"导入小剧场失败：{result.get('reason') or '未知错误'}"))
+
+        story = result.get("package") or {}
+        link = self._store.upsert_theater_link(
+            card["id"],
+            str(story.get("story_id") or ""),
+            str(story.get("title") or card["name"]),
+        )
+        await self._persist()
+        return Ok({"story": story, "link": link})
+
+    @ui.action(
+        id="theater_stories",
+        label=tr("ui.theater_stories.label", default="读取剧场剧本"),
+        refresh_context=False,
+    )
+    @plugin_entry(
+        id="theater_stories",
+        name=tr("entry.theater_stories.name", default="读取剧场已有剧本"),
+        description=tr(
+            "entry.theater_stories.description",
+            default=(
+                "仅供面板调用：读取原生小剧场已安装剧本及其角色身份（反向读取，只读既有接口，不改剧场）。"
+            ),
+        ),
+        kind="action",
+    )
+    async def theater_stories(self, **_):
+        blocked = self._check_enabled()
+        if blocked:
+            return Err(SdkError(blocked))
+        try:
+            installed = await asyncio.to_thread(self._theater.list_stories)
+            memory = await asyncio.to_thread(self._theater.list_memory_stories)
+        except theater_client.TheaterClientError as exc:
+            return Err(SdkError(str(exc)))
+
+        by_id: dict[str, dict[str, Any]] = {}
+        for row in (installed.get("stories") or []) + (memory.get("stories") or []):
+            summary = theater_pack.summarize_story(row)
+            if summary.get("story_id"):
+                by_id[summary["story_id"]] = summary
+        return Ok({
+            "stories": list(by_id.values()),
+            "character_id": str(
+                installed.get("character_id") or memory.get("character_id") or ""
+            ),
+        })
+
+    @ui.action(
+        id="remember_theater_summary",
+        label=tr("ui.remember_theater_summary.label", default="保存剧场关系摘要"),
+        refresh_context=True,
+    )
+    @plugin_entry(
+        id="remember_theater_summary",
+        name=tr("entry.remember_theater_summary.name", default="保存剧场关系摘要"),
+        description=tr(
+            "entry.remember_theater_summary.description",
+            default=(
+                "仅供面板调用：把一段剧场演绎后的公开关系摘要存回本插件私有档案；"
+                "只写插件私有库，不进入宿主本体日常记忆。"
+            ),
+        ),
+        kind="action",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "card_id": {"type": "string", "description": "角色卡 id，留空取当前激活角色"},
+                "summary": {"type": "string", "description": "关系摘要文本"},
+            },
+            "required": ["summary"],
+        },
+    )
+    async def remember_theater_summary(self, card_id: str = "", summary: str = "", **_):
+        blocked = self._check_writable()
+        if blocked:
+            return Err(SdkError(blocked))
+        if not str(summary or "").strip():
+            return Err(SdkError("摘要内容不能为空"))
+        try:
+            target = self._get_active_id(card_id)
+            self._store.set_summary(target, summary)
+            await self._persist()
+        except StoreError as exc:
+            return Err(SdkError(str(exc)))
+        return Ok({"saved": True})
+
     # ── UI 面板 ───────────────────────────────────────────────────────────
 
     @ui.context(id="dashboard")
@@ -809,6 +1030,7 @@ class NekoTavernPlugin(NekoPluginBase):
             "cards": [model.brief_card(c) for c in self._store.list_cards()],
             "active": self._store.active_card(),
             "snippets": self._store.list_snippets(),
+            "theater_links": self._store.theater_links(),
             "status": {"ready": self._ready, "enabled": self._settings.get("enabled", True)},
         }
 

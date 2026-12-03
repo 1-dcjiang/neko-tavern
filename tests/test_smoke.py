@@ -442,3 +442,56 @@ def test_every_ui_action_is_a_registered_entry() -> None:
             seen_ids.add(pid)
     assert not problems, problems
     assert seen_ids >= {"save_card", "import_card", "save_settings", "activate_card_ui"}
+
+
+# 只读/人设入口：模型在角色扮演中应能主动调用，双挂 @llm_tool + @plugin_entry
+_READONLY_LLM_TOOLS = {
+    "list_cards": "tavern_list_cards",
+    "get_card": "tavern_get_card",
+    "get_active_persona": "tavern_active_persona",
+    "list_session_notes": "tavern_session_notes",
+    "list_snippets": "tavern_list_snippets",
+}
+
+# 写操作：只暴露给面板/插件间调用，不注册进工具注册表供模型主动写
+_WRITE_ONLY_ENTRIES = {
+    "create_card", "update_card", "delete_card", "activate_card", "import_st_card",
+    "add_session_note", "delete_session_note", "set_affection", "set_session_summary",
+    "create_snippet", "delete_snippet",
+    "send_to_theater", "theater_stories", "remember_theater_summary",
+}
+
+
+def test_readonly_entries_are_registered_as_llm_tools() -> None:
+    """只读/人设入口必须双挂 @llm_tool，使模型开场或角色扮演时可主动取用。"""
+    import ast
+
+    source = (ROOT / "neko_tavern" / "__init__.py").read_text(encoding="utf-8")
+    tree = ast.parse(source)
+
+    llm_names: dict[str, str] = {}
+    write_entries_with_tool: list[str] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        tool_name = None
+        for dec in node.decorator_list:
+            if not isinstance(dec, ast.Call):
+                continue
+            if isinstance(dec.func, ast.Name) and dec.func.id == "llm_tool":
+                for kw in dec.keywords:
+                    if kw.arg == "name" and isinstance(kw.value, ast.Constant):
+                        tool_name = kw.value.value
+        if tool_name is not None:
+            llm_names[node.name] = tool_name
+            if node.name in _WRITE_ONLY_ENTRIES:
+                write_entries_with_tool.append(node.name)
+
+    for method, expected_name in _READONLY_LLM_TOOLS.items():
+        assert llm_names.get(method) == expected_name, f"{method} 未正确双挂 llm_tool"
+
+    # 工具名唯一且带插件前缀，避免与其他插件撞名
+    assert len(set(llm_names.values())) == len(llm_names)
+    assert all(n.startswith("tavern_") for n in llm_names.values())
+    # 写操作不得暴露给模型主动调用
+    assert not write_entries_with_tool, f"写操作误挂 llm_tool: {write_entries_with_tool}"

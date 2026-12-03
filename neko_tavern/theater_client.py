@@ -1,0 +1,177 @@
+"""剧场后端 HTTP/CSRF 客户端（标准库 urllib，无第三方依赖）。
+
+只调用宿主 ``theater-numeric`` 既有接口；不读取宿主模型配置，不写本体记忆。
+方法为同步实现：插件入口通过 ``asyncio.to_thread`` 调入，避免阻塞事件循环。
+
+CSRF 放行规则（对照宿主 ``_validate_local_mutation_request``）：
+- 从 ``GET /api/config/page_config`` 取全局 ``autostart_csrf_token``，缓存复用；
+- 写请求带 ``X-CSRF-Token`` 头，并附同源 ``Origin`` / ``Referer`` 头；
+- 后端业务拒绝以返回体 ``{"ok": false, "reason": ...}`` 表达，由调用方判读。
+"""
+
+from __future__ import annotations
+
+import json
+import ssl
+import urllib.error
+import urllib.request
+from typing import Any
+
+DEFAULT_BASE_URL = "http://127.0.0.1:48911"
+_TOKEN_PATH = "/api/config/page_config"
+
+
+class TheaterClientError(Exception):
+    """网络 / 协议层不可用；后端业务拒绝通过返回体 ``ok=False + reason`` 表达。"""
+
+
+class TheaterClient:
+    """对 theater-numeric 既有接口的薄封装。"""
+
+    def __init__(self, base_url: str = DEFAULT_BASE_URL, timeout: float = 15.0) -> None:
+        self._base = base_url.rstrip("/")
+        self._timeout = timeout
+        self._token: str | None = None
+        # 回环地址不走系统代理；显式空 ProxyHandler 绕过 getproxies()。
+        self._opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}),
+            urllib.request.HTTPSHandler(context=ssl.create_default_context()),
+        )
+
+    # ── 底层请求 ──────────────────────────────────────────────────────────
+
+    def _ensure_token(self) -> str:
+        if self._token:
+            return self._token
+        data = self._request("GET", _TOKEN_PATH)
+        token = str((data or {}).get("autostart_csrf_token") or "")
+        if not token:
+            raise TheaterClientError("未能从 page_config 获取 CSRF token")
+        self._token = token
+        return token
+
+    def _request(
+        self,
+        method: str,
+        path: str,
+        payload: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        url = self._base + path
+        headers: dict[str, str] = {"Accept": "application/json"}
+        data: bytes | None = None
+        if payload is not None:
+            data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        # 同源校验：Origin/Referer 与本地回环主机匹配
+        headers["Origin"] = self._base
+        headers["Referer"] = self._base + "/theater"
+        if method != "GET":
+            headers["X-CSRF-Token"] = self._ensure_token()
+
+        req = urllib.request.Request(url, data=data, method=method, headers=headers)
+        try:
+            with self._opener.open(req, timeout=self._timeout) as resp:
+                body = resp.read()
+        except urllib.error.HTTPError as exc:
+            raise TheaterClientError(f"HTTP {exc.code}：剧场请求被拒绝") from exc
+        except urllib.error.URLError as exc:
+            raise TheaterClientError(f"剧场后端不可达：{exc.reason}") from exc
+
+        if not body:
+            return {}
+        try:
+            return json.loads(body.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError) as exc:
+            raise TheaterClientError("剧场返回了无法解析的响应") from exc
+
+    # ── 剧本 / 包 ─────────────────────────────────────────────────────────
+
+    def list_stories(self) -> dict[str, Any]:
+        return self._request("GET", "/api/theater-numeric/stories")
+
+    def list_memory_stories(self) -> dict[str, Any]:
+        return self._request("GET", "/api/theater-numeric/memory/stories")
+
+    def import_package(self, package: dict[str, Any]) -> dict[str, Any]:
+        return self._request("POST", "/api/theater-numeric/packages/import", package)
+
+    def delete_package(self, story_id: str) -> dict[str, Any]:
+        path = f"/api/theater-numeric/packages/{story_id}"
+        return self._request("DELETE", path)
+
+    # ── 会话 ──────────────────────────────────────────────────────────────
+
+    def start_session(
+        self,
+        story_id: str,
+        session_id: str,
+        character_id: str,
+        replace_existing: bool = False,
+        actor_budget_profile: str | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "story_id": story_id,
+            "session_id": session_id,
+            "character_id": character_id,
+            "replace_existing": bool(replace_existing),
+        }
+        if actor_budget_profile:
+            payload["actor_budget_profile"] = actor_budget_profile
+        return self._request("POST", "/api/theater-numeric/session/start", payload)
+
+    def resume_session(
+        self,
+        story_id: str,
+        session_id: str,
+        character_id: str,
+    ) -> dict[str, Any]:
+        return self._request(
+            "POST",
+            "/api/theater-numeric/session/resume",
+            {"story_id": story_id, "session_id": session_id, "character_id": character_id},
+        )
+
+    def submit_input(
+        self,
+        story_id: str,
+        session_id: str,
+        message: str,
+        client_turn_id: str,
+        base_revision: int = 0,
+        input_source: str = "freeform",
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "story_id": story_id,
+            "session_id": session_id,
+            "message": message,
+            "client_turn_id": client_turn_id,
+            "base_revision": int(base_revision),
+            "input_source": input_source,
+        }
+        return self._request("POST", "/api/theater-numeric/session/input", payload)
+
+    def end_session(
+        self,
+        story_id: str,
+        session_id: str,
+        base_revision: int = 0,
+        base_lifecycle_revision: int = 0,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "story_id": story_id,
+            "session_id": session_id,
+            "base_revision": int(base_revision),
+            "base_lifecycle_revision": int(base_lifecycle_revision),
+        }
+        return self._request("POST", "/api/theater-numeric/session/end", payload)
+
+    def get_active(self, story_id: str) -> dict[str, Any]:
+        return self._request(
+            "GET", f"/api/theater-numeric/session/active?story_id={story_id}"
+        )
+
+    def get_session(self, session_id: str, story_id: str) -> dict[str, Any]:
+        return self._request(
+            "GET",
+            f"/api/theater-numeric/session/{session_id}?story_id={story_id}",
+        )

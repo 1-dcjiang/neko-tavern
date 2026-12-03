@@ -14,7 +14,9 @@ def _card(name: str) -> dict:
 
 def test_repair_accepts_non_dict_as_empty() -> None:
     store = TavernStore(None)
-    assert store.dump() == {"active_card_id": None, "cards": [], "snippets": []}
+    assert store.dump() == {
+        "active_card_id": None, "cards": [], "snippets": [], "theater_links": {},
+    }
     assert TavernStore("not-a-dict").dump()["cards"] == []
 
 
@@ -148,3 +150,21 @@ def test_snippets_filter_bind_and_limit() -> None:
     store.delete_snippet(bound["id"])
     with pytest.raises(StoreError, match="话术片段不存在"):
         store.delete_snippet(bound["id"])
+
+
+def test_theater_links_upsert_and_repair() -> None:
+    store = TavernStore()
+    card = store.add_card(_card("汐"), 10)
+    link = store.upsert_theater_link(card["id"], "tv_x", "星野汐")
+    assert link["story_id"] == "tv_x"
+    assert store.theater_link(card["id"])["title"] == "星野汐"
+    links = list(store.theater_links().values())
+    assert links[0]["story_id"] == "tv_x"
+
+    # 删除卡片时同步清理其剧场映射
+    store.delete_card(card["id"])
+    assert store.theater_link(card["id"]) is None
+
+    # 损坏的 theater_links 容错为空 dict，不影响卡组
+    repaired = TavernStore({"cards": [], "snippets": [], "theater_links": "broken"})
+    assert repaired.theater_links() == {}

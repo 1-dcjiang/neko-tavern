@@ -64,7 +64,7 @@ class TavernStore:
 
     @staticmethod
     def empty() -> dict[str, Any]:
-        return {"active_card_id": None, "cards": [], "snippets": []}
+        return {"active_card_id": None, "cards": [], "snippets": [], "theater_links": {}}
 
     @classmethod
     def _repair(cls, data: dict[str, Any] | None) -> dict[str, Any]:
@@ -94,6 +94,8 @@ class TavernStore:
         for snippet in state["snippets"]:
             if snippet["card_id"] is not None and snippet["card_id"] not in valid_ids:
                 snippet["card_id"] = None
+        links = data.get("theater_links")
+        state["theater_links"] = dict(links) if isinstance(links, dict) else {}
         return state
 
     def dump(self) -> dict[str, Any]:
@@ -145,6 +147,8 @@ class TavernStore:
         for snippet in self._d["snippets"]:
             if snippet.get("card_id") == card_id:
                 snippet["card_id"] = None
+        # 清理该卡的剧场映射（剧场剧本包由后端独立保管，不在此删除）
+        self._d.setdefault("theater_links", {}).pop(card_id, None)
 
     def activate(self, card_id: str) -> dict[str, Any]:
         card = self.get_card(card_id)
@@ -215,3 +219,22 @@ class TavernStore:
         self._d["snippets"] = [s for s in self._d["snippets"] if s.get("id") != snippet_id]
         if len(self._d["snippets"]) == before:
             raise StoreError(f"话术片段不存在：{snippet_id}")
+
+    # ── 剧场映射 ──────────────────────────────────────────────────────────
+
+    def theater_links(self) -> dict[str, dict[str, Any]]:
+        return dict(self._d.get("theater_links") or {})
+
+    def theater_link(self, card_id: str) -> dict[str, Any] | None:
+        return (self._d.get("theater_links") or {}).get(card_id)
+
+    def upsert_theater_link(self, card_id: str, story_id: str, title: str) -> dict[str, Any]:
+        links = self._d.setdefault("theater_links", {})
+        link = {
+            "card_id": card_id,
+            "story_id": story_id,
+            "title": title,
+            "updated_at": model.now_ts(),
+        }
+        links[card_id] = link
+        return link

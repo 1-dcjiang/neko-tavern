@@ -2,6 +2,20 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 风格，版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [Unreleased]
+
+### Added
+
+- **小剧场补齐层**：复用宿主原生 `theater-numeric` 独立会话引擎完成角色扮演演绎与记忆隔离；插件侧只做 ST 卡 → v2.2 剧本导入、素材映射、反向读取既有剧本角色、结束关系摘要私有回写。**不改动宿主后端与剧场前端页面**，仅调用剧场既有 HTTP 接口。
+  - `theater_pack.py`：纯逻辑装配 Numeric v2.2 包（单起始幕 + 亲近 / 距离双宽松结局、隐藏好感度 metric、常驻世界书与话术并入背景）；`summarize_story` 从既有剧本抽取标题与角色身份供面板回显。
+  - `theater_client.py`：标准库 urllib 同步客户端，空 `ProxyHandler({})` 绕系统代理；CSRF token 从 `page_config` 取并缓存，写请求带 `X-CSRF-Token` 与同源 `Origin` / `Referer`；覆盖 stories / memory / import / delete / start / resume / input / end / active / session 既有接口。
+  - 仓库层增补 `theater_links`（`card_id ↔ {story_id, title, updated_at}`）送入映射；删除角色卡时同步清理对应映射。
+  - 三个仅面板动作入口（不挂 `@llm_tool`）：`send_to_theater`（送入剧场）、`theater_stories`（反向读取既有剧本与角色）、`remember_theater_summary`（摘要私有回写）；面板新增「小剧场」标签页；中英 i18n 补齐。
+
+### Fixed
+
+- **剧场包作者提示字段超后端 384 token 上限**：背景、猫娘身份、`role_overlay`、开场摘要在长素材下会被后端编译器拒绝（`actor_prompt_field_too_large`）。现按 UTF-8 字节预算 320 在完整字符边界截断，背景逐条累加预算（首块超预算截断、后续块超预算跳过）；新增超长素材不超预算的回归测试。
+
 ## [0.2.1] - 2026-12-03
 
 ### Fixed
