@@ -14,9 +14,51 @@ class StoreError(Exception):
     """仓库层业务错误，message 可直接展示给调用方。"""
 
 
+def _ensure_card_shape(card: Any, seen_ids: set[str]) -> dict[str, Any] | None:
+    """修复单张卡片的最小结构；无法修复（非对象 / 无 id / id 重复）则丢弃。"""
+    if not isinstance(card, dict):
+        return None
+    card_id = str(card.get("id") or "").strip()
+    if not card_id or card_id in seen_ids:
+        return None
+    seen_ids.add(card_id)
+    card["id"] = card_id
+    for key in ("name", "description", "personality", "scenario", "first_mes",
+                "mes_example", "system_prompt", "post_history_instructions"):
+        if not isinstance(card.get(key), str):
+            card[key] = ""
+    for key in ("tags", "greetings", "worldbook"):
+        if not isinstance(card.get(key), list):
+            card[key] = []
+    session = card.get("session")
+    if not isinstance(session, dict):
+        session = model._empty_session()
+    if not isinstance(session.get("notes"), list):
+        session["notes"] = [n for n in (session.get("notes") or []) if isinstance(n, dict)]
+    session["affection"] = model.clamp_affection(session.get("affection", 0))
+    session.setdefault("summary", "")
+    session.setdefault("updated_at", model.now_ts())
+    card["session"] = session
+    return card
+
+
+def _ensure_snippet_shape(snippet: Any, seen_ids: set[str]) -> dict[str, Any] | None:
+    if not isinstance(snippet, dict):
+        return None
+    snippet_id = str(snippet.get("id") or "").strip()
+    if not snippet_id or snippet_id in seen_ids:
+        return None
+    seen_ids.add(snippet_id)
+    snippet["id"] = snippet_id
+    snippet["label"] = str(snippet.get("label") or "")
+    snippet["snippet"] = str(snippet.get("snippet") or "")
+    snippet["card_id"] = snippet.get("card_id") or None
+    return snippet
+
+
 class TavernStore:
     def __init__(self, data: dict[str, Any] | None = None) -> None:
-        self._d: dict[str, Any] = self._repair(data or {})
+        self._d: dict[str, Any] = self._repair(data)
 
     # ── 基础 ──────────────────────────────────────────────────────────────
 
@@ -25,19 +67,40 @@ class TavernStore:
         return {"active_card_id": None, "cards": [], "snippets": []}
 
     @classmethod
-    def _repair(cls, data: dict[str, Any]) -> dict[str, Any]:
+    def _repair(cls, data: dict[str, Any] | None) -> dict[str, Any]:
+        """容错修复持久化状态：丢弃损坏条目、修正字段类型、清理失效引用。"""
         state = cls.empty()
         if not isinstance(data, dict):
             return state
-        state["active_card_id"] = data.get("active_card_id") or None
+        seen_card_ids: set[str] = set()
         cards = data.get("cards")
-        state["cards"] = cards if isinstance(cards, list) else []
+        state["cards"] = [
+            card for card in (
+                _ensure_card_shape(c, seen_card_ids) for c in (cards if isinstance(cards, list) else [])
+            ) if card is not None
+        ]
+        seen_snippet_ids: set[str] = set()
         snippets = data.get("snippets")
-        state["snippets"] = snippets if isinstance(snippets, list) else []
+        state["snippets"] = [
+            snippet for snippet in (
+                _ensure_snippet_shape(s, seen_snippet_ids)
+                for s in (snippets if isinstance(snippets, list) else [])
+            ) if snippet is not None
+        ]
+        # 激活引用必须指向存在的卡片；话术绑定必须指向存在的卡片，否则降级为全局话术
+        valid_ids = {c["id"] for c in state["cards"]}
+        active_id = data.get("active_card_id")
+        state["active_card_id"] = active_id if active_id in valid_ids else None
+        for snippet in state["snippets"]:
+            if snippet["card_id"] is not None and snippet["card_id"] not in valid_ids:
+                snippet["card_id"] = None
         return state
 
     def dump(self) -> dict[str, Any]:
         return self._d
+
+    def active_card_id(self) -> str | None:
+        return self._d.get("active_card_id")
 
     # ── 角色卡 ────────────────────────────────────────────────────────────
 
@@ -73,15 +136,15 @@ class TavernStore:
         return card
 
     def delete_card(self, card_id: str) -> None:
-        card = self.get_card(card_id)
-        self._d["cards"].remove(card)
+        self.get_card(card_id)  # 不存在时抛 StoreError
+        self._d["cards"] = [c for c in self._d["cards"] if c.get("id") != card_id]
         if self._d.get("active_card_id") == card_id:
             remaining = self._d["cards"]
             self._d["active_card_id"] = remaining[0]["id"] if remaining else None
-        # 解绑挂在该卡上的话术
-        self._d["snippets"] = [
-            s for s in self._d["snippets"] if s.get("card_id") != card_id
-        ]
+        # 解绑挂在该卡上的话术：降级为全局话术，不静默丢失内容
+        for snippet in self._d["snippets"]:
+            if snippet.get("card_id") == card_id:
+                snippet["card_id"] = None
 
     def activate(self, card_id: str) -> dict[str, Any]:
         card = self.get_card(card_id)
@@ -90,12 +153,14 @@ class TavernStore:
 
     # ── 会话档案 ──────────────────────────────────────────────────────────
 
-    def _session(self, card: dict[str, Any]) -> dict[str, Any]:
+    @staticmethod
+    def _session(card: dict[str, Any]) -> dict[str, Any]:
         sess = card.setdefault("session", model._empty_session())
         if not isinstance(sess, dict):
             sess = model._empty_session()
             card["session"] = sess
-        sess.setdefault("notes", [])
+        if not isinstance(sess.get("notes"), list):
+            sess["notes"] = []
         sess.setdefault("affection", 0)
         sess.setdefault("summary", "")
         return sess
@@ -112,12 +177,11 @@ class TavernStore:
     def delete_note(self, card_id: str, note_id: str) -> None:
         card = self.get_card(card_id)
         sess = self._session(card)
-        for note in sess["notes"]:
-            if note.get("id") == note_id:
-                sess["notes"].remove(note)
-                sess["updated_at"] = model.now_ts()
-                return
-        raise StoreError(f"备注不存在：{note_id}")
+        before = len(sess["notes"])
+        sess["notes"] = [n for n in sess["notes"] if n.get("id") != note_id]
+        if len(sess["notes"]) == before:
+            raise StoreError(f"备注不存在：{note_id}")
+        sess["updated_at"] = model.now_ts()
 
     def set_affection(self, card_id: str, value: int) -> dict[str, Any]:
         card = self.get_card(card_id)
@@ -147,8 +211,7 @@ class TavernStore:
         return snippet
 
     def delete_snippet(self, snippet_id: str) -> None:
-        for snippet in self._d["snippets"]:
-            if snippet.get("id") == snippet_id:
-                self._d["snippets"].remove(snippet)
-                return
-        raise StoreError(f"话术片段不存在：{snippet_id}")
+        before = len(self._d["snippets"])
+        self._d["snippets"] = [s for s in self._d["snippets"] if s.get("id") != snippet_id]
+        if len(self._d["snippets"]) == before:
+            raise StoreError(f"话术片段不存在：{snippet_id}")

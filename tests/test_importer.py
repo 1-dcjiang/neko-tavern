@@ -149,3 +149,39 @@ def test_import_rejects_empty_and_invalid() -> None:
 def test_import_reports_empty_name_warning() -> None:
     result = parse_st_card({"description": "没有名字"})
     assert any("角色名为空" in w for w in result["meta"]["warnings"])
+
+
+def test_import_png_with_line_wrapped_base64() -> None:
+    raw = base64.b64encode(json.dumps(V2_CARD, ensure_ascii=False).encode("utf-8"))
+    wrapped = b"\n".join(raw[i:i + 76] for i in range(0, len(raw), 76))
+    text = b"chara\x00" + wrapped
+    ihdr = struct.pack(">IIBBBBB", 1, 1, 8, 6, 0, 0, 0)
+    png = (
+        b"\x89PNG\r\n\x1a\n"
+        + _png_chunk(b"IHDR", ihdr)
+        + _png_chunk(b"tEXt", text)
+        + _png_chunk(b"IEND", b"")
+    )
+    result = parse_st_card(png)
+    assert result["card"]["name"] == "赛琳娜"
+
+
+def test_import_skips_disabled_worldbook_entries() -> None:
+    card = {
+        "spec": "chara_card_v2",
+        "data": {
+            "name": "带世界书",
+            "character_book": {
+                "entries": [
+                    {"keys": ["on"], "content": "启用条目", "enabled": True},
+                    {"keys": ["off"], "content": "V2 禁用条目", "enabled": False},
+                    {"keys": ["off2"], "content": "ST 原生禁用条目", "disable": True},
+                ]
+            },
+        },
+    }
+    result = parse_st_card(card)
+    assert [e["content"] for e in result["card"]["worldbook"]] == ["启用条目"]
+    assert result["meta"]["worldbook_entries"] == 1
+    assert result["meta"]["worldbook_disabled"] == 2
+    assert any("2 条禁用" in w for w in result["meta"]["warnings"])

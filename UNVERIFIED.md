@@ -53,7 +53,7 @@
 ### U-03 i18n 键一致性
 
 - **要验证什么**：`zh-CN.json` 与 `en.json` 键集合完全一致，无空值；面板 / 入口引用的 key 都存在。
-- **当前处置**：键集合比对与空值校验已由 `scripts/check_consistency.py` 覆盖并进入 verify CI；遗留项：面板 `panel.tsx` 的静态文案目前硬编码中文，尚未经 `useI18n` / `props.t` 接 i18n 字典，英文语言下面板仍显示中文。
+- **当前处置**：键集合比对、空值校验、代码 `tr()` 引用键存在性、每个入口引用对应键，均已由 `scripts/check_consistency.py` 覆盖并进入 verify CI。遗留项：面板 `panel.tsx` 的静态文案目前硬编码中文，尚未经 `useI18n` / `props.t` 接 i18n 字典，英文语言下面板仍显示中文。
 
 ### U-04 V3 额外字段
 

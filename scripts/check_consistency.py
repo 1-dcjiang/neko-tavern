@@ -29,6 +29,7 @@ def flatten(prefix: str, node: object, out: set[str]) -> None:
         for key, value in node.items():
             flatten(f"{prefix}.{key}" if prefix else str(key), value, out)
     else:
+        out.add(prefix)
         if isinstance(node, str) and not node.strip():
             failures.append(f"i18n 键为空文案：{prefix}")
 
@@ -77,8 +78,21 @@ def main() -> int:
         for name, keys in locales.items():
             check(keys == base, f"i18n 键与基准不一致：{name} 缺 {base - keys}，多 {keys - base}")
 
-    # 设置键对齐：plugin.toml [settings] 与 __init__.py DEFAULT_SETTINGS
+    # 代码中 tr("...") 引用的键必须在每个语言文件里存在（否则运行时静默回退到 default）
     init_text = (PKG / "__init__.py").read_text(encoding="utf-8")
+    referenced = set(re.findall(r'\btr\(\s*"([^"]+)"', init_text))
+    for name, keys in locales.items():
+        missing = sorted(referenced - keys)
+        check(not missing, f"{name} 缺少代码引用的 i18n 键：{missing}")
+
+    # 每个 @plugin_entry(id=...) 都应有对应的 entry.<id>.name / .description 键
+    entry_ids = re.findall(r'@plugin_entry\(\s*id="([^"]+)"', init_text)
+    for entry_id in entry_ids:
+        for suffix in ("name", "description"):
+            check(f"entry.{entry_id}.{suffix}" in referenced,
+                  f"入口 {entry_id} 未通过 tr() 引用 entry.{entry_id}.{suffix}")
+
+    # 设置键对齐：plugin.toml [settings] 与 __init__.py DEFAULT_SETTINGS
     match = re.search(r"DEFAULT_SETTINGS:\s*dict\[str, Any\]\s*=\s*\{(.*?)\}", init_text, re.S)
     check(bool(match), "未能从 __init__.py 解析 DEFAULT_SETTINGS")
     default_keys: set[str] = set()

@@ -84,8 +84,8 @@ def test_plugin_exposes_all_entries() -> None:
         "list_cards", "get_card", "create_card", "update_card", "delete_card",
         "activate_card", "import_st_card", "export_cards", "get_active_persona",
         "add_session_note", "list_session_notes", "delete_session_note",
-        "set_affection", "list_snippets", "create_snippet", "delete_snippet",
-        "dashboard_context", "save_card", "import_card", "save_settings",
+        "set_affection", "set_session_summary", "list_snippets", "create_snippet", "delete_snippet",
+        "dashboard_context", "save_card", "import_card", "save_settings", "set_summary_ui",
     ):
         assert hasattr(NekoTavernPlugin, name), name
 
@@ -249,3 +249,72 @@ def test_export_cards_round_trip() -> None:
     assert exported.ok is True
     assert exported.value["count"] == 1
     assert len(exported.value["cards"]) == 1
+
+
+def test_set_session_summary_entry_and_ui_action() -> None:
+    plugin = _make_plugin()
+    _run(plugin.on_startup())
+    created = _run(plugin.create_card(name="露娜"))
+    card_id = created.value["card"]["id"]
+
+    empty = _run(plugin.set_session_summary(summary="   "))
+    assert empty.ok is False
+    assert "不能为空" in empty.error.message
+
+    saved = _run(plugin.set_session_summary(summary="初遇于学院，互有好感。"))
+    assert saved.ok is True
+    assert saved.value["session"]["summary"].startswith("初遇于学院")
+
+    via_ui = _run(plugin.set_summary_ui(summary="第二阶段：并肩作战。"))
+    assert via_ui.ok is True
+    sess = _run(plugin.list_session_notes(card_id=card_id))
+    assert sess.value["session"]["summary"] == "第二阶段：并肩作战。"
+
+
+def test_entry_id_guards_and_soft_errors() -> None:
+    plugin = _make_plugin()
+    _run(plugin.on_startup())
+    # 缺 id 直接返回可读错误，而不是抛异常或“不存在：”
+    assert "必须指定card_id" in _run(plugin.update_card(name="x")).error.message
+    assert "必须指定card_id" in _run(plugin.delete_card(confirmed=True)).error.message
+    assert "必须指定note_id" in _run(plugin.delete_session_note()).error.message
+    assert "必须指定snippet_id" in _run(plugin.delete_snippet()).error.message
+    # 没有激活角色时 get_card 返回 Err 而不是抛出
+    no_active = _run(plugin.get_card())
+    assert no_active.ok is False
+    # 导入缺参数
+    assert "至少提供一个" in _run(plugin.import_st_card()).error.message
+    # 话术绑定到不存在的卡片
+    bad_bind = _run(plugin.create_snippet(label="a", snippet="b", card_id="nope"))
+    assert bad_bind.ok is False
+    assert "不存在" in bad_bind.error.message
+
+
+def test_panel_save_card_new_activates_and_update_keeps_active() -> None:
+    plugin = _make_plugin()
+    _run(plugin.on_startup())
+    first = _run(plugin.save_card(card={"name": "露娜"}))
+    first_id = first.value["card"]["id"]
+    assert plugin._store.active_card_id() == first_id
+
+    second = _run(plugin.save_card(card={"name": "赛琳娜"}))
+    second_id = second.value["card"]["id"]
+    # 面板新建后自动设为当前角色
+    assert plugin._store.active_card_id() == second_id
+
+    # 编辑旧卡不会抢回激活状态
+    updated = _run(plugin.save_card(card={"card_id": first_id, "name": "露娜改", "description": "改"}))
+    assert updated.ok is True
+    assert updated.value["card"]["name"] == "露娜改"
+    assert plugin._store.active_card_id() == second_id
+
+
+def test_panel_import_card_activates_imported() -> None:
+    plugin = _make_plugin()
+    _run(plugin.on_startup())
+    _run(plugin.create_card(name="原有角色"))
+    imported = _run(plugin.import_card(card_json=json.dumps(V1_CARD, ensure_ascii=False)))
+    assert imported.ok is True
+    assert plugin._store.active_card()["name"] == "露娜"
+    meta = imported.value["meta"]
+    assert meta["worldbook_disabled"] == 0

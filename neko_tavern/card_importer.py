@@ -46,9 +46,11 @@ def _parse_png_text_chunks(data: bytes) -> dict[str, bytes]:
 
 def _decode_chara(raw: bytes) -> dict[str, Any]:
     text = raw.decode("utf-8", errors="replace").strip()
-    candidates = [raw]
+    candidates: list[bytes] = [raw]
+    # 部分导出工具会在 base64 中插入换行；去空白后再解码
+    compact = "".join(text.split()).encode("ascii", errors="ignore")
     try:
-        candidates.append(base64.b64decode(text, validate=True))
+        candidates.append(base64.b64decode(compact, validate=True))
     except Exception:
         pass
     candidates.append(text.encode("utf-8"))
@@ -62,19 +64,31 @@ def _decode_chara(raw: bytes) -> dict[str, Any]:
     raise CardImportError("内嵌角色卡不是合法 JSON")
 
 
-def _decode_worldbook(book: Any) -> tuple[list[dict[str, Any]], int]:
+def _entry_disabled(entry: dict[str, Any]) -> bool:
+    """V2 character_book 用 enabled=false，ST 原生世界书用 disable=true。"""
+    if entry.get("enabled") is False:
+        return True
+    return bool(entry.get("disable"))
+
+
+def _decode_worldbook(book: Any) -> tuple[list[dict[str, Any]], int, int]:
+    """返回 (条目列表, 原始条目数, 跳过的禁用条目数)。"""
     if not isinstance(book, dict):
-        return [], 0
+        return [], 0, 0
     entries = book.get("entries")
-    worldbook: list[dict[str, Any]] = []
     if isinstance(entries, dict):
-        iterator = entries.values()
+        iterator = list(entries.values())
     elif isinstance(entries, list):
-        iterator = entries
+        iterator = list(entries)
     else:
-        return [], 0
+        return [], 0, 0
+    worldbook: list[dict[str, Any]] = []
+    disabled = 0
     for entry in iterator:
         if not isinstance(entry, dict):
+            continue
+        if _entry_disabled(entry):
+            disabled += 1
             continue
         keys = entry.get("keys") or entry.get("key") or []
         worldbook.append({
@@ -84,7 +98,7 @@ def _decode_worldbook(book: Any) -> tuple[list[dict[str, Any]], int]:
             "constant": bool(entry.get("constant") or entry.get("constant_for", False)),
             "order": entry.get("order") or entry.get("insertion_order") or 0,
         })
-    return worldbook, len(entries) if entries is not None else 0
+    return worldbook, len(iterator), disabled
 
 
 def _map_card(raw: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -94,7 +108,7 @@ def _map_card(raw: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
     if not isinstance(data, dict):
         raise CardImportError("角色卡 data 段不是对象")
 
-    worldbook, book_count = _decode_worldbook(data.get("character_book"))
+    worldbook, book_count, book_disabled = _decode_worldbook(data.get("character_book"))
 
     card_fields: dict[str, Any] = {
         "name": data.get("name", ""),
@@ -112,20 +126,20 @@ def _map_card(raw: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
         "worldbook": worldbook,
     }
 
-    known = _V2_FIELDS
-    skipped = sorted(k for k in data.keys() if k not in known and k not in {
-        "name", "description", "personality", "scenario", "first_mes", "mes_example",
-    })
+    skipped = sorted(k for k in data.keys() if k not in _V2_FIELDS)
     warnings: list[str] = []
     if not str(card_fields["name"] or "").strip():
         warnings.append("角色名为空，导入后需在面板补填")
     if book_count and not worldbook:
-        warnings.append("世界书条目结构无法识别，已跳过")
+        warnings.append("世界书条目结构无法识别或均已禁用，已跳过")
+    elif book_disabled:
+        warnings.append(f"已跳过 {book_disabled} 条禁用的世界书条目")
 
     meta = {
         "spec": spec,
         "source": "st_import",
         "worldbook_entries": len(worldbook),
+        "worldbook_disabled": book_disabled,
         "skipped_fields": skipped,
         "warnings": warnings,
     }

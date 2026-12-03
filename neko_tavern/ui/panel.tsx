@@ -83,6 +83,16 @@ const TABS = [
   { value: "settings", label: "设置" },
 ]
 
+// 次级操作用原生按钮（官方参考 §9 写法），主操作走 ActionButton
+const secondaryBtn = {
+  padding: "4px 10px",
+  borderRadius: 6,
+  border: "1px solid #d4d4d8",
+  background: "#fafafa",
+  cursor: "pointer",
+  fontSize: 12,
+}
+
 function fallbackAction(id: string): HostedAction {
   return { id, call: async () => {} } as HostedAction
 }
@@ -103,7 +113,8 @@ export default function Panel(props: PluginSurfaceProps<State>) {
 
   const active = state.active
 
-  // 角色卡表单（本地态，初始化自当前激活角色）
+  // ── 角色卡表单：loadedFor 为表单当前承载的卡片 id；"" 表示新建 ──────────
+  const [loadedFor, setLoadedFor] = useLocalState("lf", () => active?.id ?? "")
   const [name, setName] = useLocalState("f_name", () => active?.name ?? "")
   const [description, setDescription] = useLocalState("f_desc", () => active?.description ?? "")
   const [personality, setPersonality] = useLocalState("f_pers", () => active?.personality ?? "")
@@ -113,15 +124,43 @@ export default function Panel(props: PluginSurfaceProps<State>) {
   const [systemPrompt, setSystemPrompt] = useLocalState("f_sys", () => active?.system_prompt ?? "")
   const [tagsText, setTagsText] = useLocalState("f_tags", () => (active?.tags ?? []).join(", "))
   const [importJson, setImportJson] = useLocalState("f_import", () => "")
+  const [importPath, setImportPath] = useLocalState("f_ipath", () => "")
+
+  const clearForm = () => {
+    setLoadedFor("")
+    setName("")
+    setDescription("")
+    setPersonality("")
+    setScenario("")
+    setFirstMes("")
+    setMesExample("")
+    setSystemPrompt("")
+    setTagsText("")
+  }
+
+  const loadActiveIntoForm = () => {
+    if (!active) return
+    setLoadedFor(active.id)
+    setName(active.name)
+    setDescription(active.description)
+    setPersonality(active.personality)
+    setScenario(active.scenario)
+    setFirstMes(active.first_mes)
+    setMesExample(active.mes_example)
+    setSystemPrompt(active.system_prompt)
+    setTagsText((active.tags ?? []).join(", "))
+  }
 
   // 会话档案表单
   const [noteText, setNoteText] = useLocalState("f_note", () => "")
   const [noteTag, setNoteTag] = useLocalState("f_notetag", () => "")
-  const [affection, setAffection] = useLocalState("f_aff", () => String(active?.session?.affection ?? 0))
+  const [affection, setAffection] = useLocalState("f_aff", () => Number(active?.session?.affection ?? 0))
+  const [summary, setSummary] = useLocalState("f_summary", () => active?.session?.summary ?? "")
 
   // 话术表单
   const [snLabel, setSnLabel] = useLocalState("f_snlabel", () => "")
   const [snText, setSnText] = useLocalState("f_sntext", () => "")
+  const [snGlobal, setSnGlobal] = useLocalState("f_snglobal", () => false)
 
   // 设置表单
   const [cfgEnabled, setCfgEnabled] = useLocalState("c_enabled", () => state.config?.enabled ?? true)
@@ -136,13 +175,14 @@ export default function Panel(props: PluginSurfaceProps<State>) {
   const addNote = findAction("add_note_ui")
   const deleteNote = findAction("delete_note_ui")
   const setAffectionAct = findAction("set_affection_ui")
+  const setSummaryAct = findAction("set_summary_ui")
   const saveSnippet = findAction("save_snippet_ui")
   const deleteSnippet = findAction("delete_snippet_ui")
   const saveSettings = findAction("save_settings")
 
   const cardPayload = {
     card: {
-      card_id: active?.id ?? "",
+      card_id: loadedFor,
       name,
       description,
       personality,
@@ -152,6 +192,11 @@ export default function Panel(props: PluginSurfaceProps<State>) {
       system_prompt: systemPrompt,
       tags: tagsText.split(",").map((s: string) => s.trim()).filter(Boolean),
     },
+  }
+
+  const cardName = (id: string | null) => {
+    if (!id) return "全局"
+    return state.cards.find((c) => c.id === id)?.name ?? id
   }
 
   return (
@@ -171,12 +216,14 @@ export default function Panel(props: PluginSurfaceProps<State>) {
           <Card title="角色卡列表">
             <Stack>
               {state.cards.length === 0 && (
-                <EmptyState icon="folder" title="还没有角色卡" description="先新建一张，或粘贴导入酒馆角色卡 JSON。" />
+                <EmptyState icon="folder" title="还没有角色卡" description="先在右侧新建一张，或导入酒馆角色卡。" />
               )}
               {state.cards.map((c) => (
                 <Field key={c.id} label={`${c.name} · 好感 ${c.affection}`}>
                   <Stack>
-                    <Text color="muted">{(c.tags ?? []).join(", ") || "无标签"}</Text>
+                    <Text color="muted">
+                      {(c.tags ?? []).join(", ") || "无标签"} · 备注 {c.note_count} · 世界书 {c.worldbook_count}
+                    </Text>
                     <ActionButton
                       action={activateCard ?? fallbackAction("activate_card_ui")}
                       values={{ card_id: c.id }}
@@ -189,8 +236,29 @@ export default function Panel(props: PluginSurfaceProps<State>) {
             </Stack>
           </Card>
 
-          <Card title={active ? "编辑角色卡" : "新建角色卡"}>
+          <Card title={loadedFor ? `编辑角色卡：${name || "(未命名)"}` : "新建角色卡"}>
             <Stack>
+              <Field label="表单">
+                <Stack>
+                  <Text color="muted">
+                    {loadedFor
+                      ? "保存会覆盖这张卡；要建新卡请先点「新建（清空表单）」。"
+                      : "保存会在列表新增一张，并自动设为当前角色。"}
+                  </Text>
+                  <button type="button" style={secondaryBtn} onClick={clearForm}>
+                    ＋ 新建（清空表单）
+                  </button>
+                  <button
+                    type="button"
+                    style={secondaryBtn}
+                    onClick={loadActiveIntoForm}
+                    disabled={!active}
+                  >
+                    ↺ 载入当前角色到表单
+                  </button>
+                </Stack>
+              </Field>
+              <Divider />
               <Field label="角色名">
                 <Input value={name} onChange={(v: string) => setName(v)} />
               </Field>
@@ -220,25 +288,28 @@ export default function Panel(props: PluginSurfaceProps<State>) {
                 values={cardPayload}
                 tone="primary"
               >
-                保存角色卡
+                {loadedFor ? "保存修改" : "新建并设为当前角色"}
               </ActionButton>
-              {active && (
+              {loadedFor && (
                 <ActionButton
                   action={deleteCard ?? fallbackAction("delete_card_ui")}
-                  values={{ card_id: active.id, confirmed: true }}
+                  values={{ card_id: loadedFor, confirmed: true }}
                 >
-                  删除卡片
+                  删除这张卡
                 </ActionButton>
               )}
               <Divider />
-              <Field label="导入酒馆卡 JSON（粘贴 JSON 文本）">
+              <Field label="导入酒馆卡：粘贴 JSON 文本">
                 <Textarea value={importJson} onChange={(v: string) => setImportJson(v)} />
+              </Field>
+              <Field label="或填写 .json / .png 文件的绝对路径">
+                <Input value={importPath} onChange={(v: string) => setImportPath(v)} />
               </Field>
               <ActionButton
                 action={importCard ?? fallbackAction("import_card")}
-                values={{ card_json: importJson }}
+                values={{ card_json: importJson, file_path: importPath }}
               >
-                导入酒馆卡
+                导入酒馆卡（自动设为当前角色）
               </ActionButton>
             </Stack>
           </Card>
@@ -246,7 +317,7 @@ export default function Panel(props: PluginSurfaceProps<State>) {
       )}
 
       {tab === "session" && (
-        <Card title="会话档案">
+        <Card title={active ? `会话档案：${active.name}` : "会话档案"}>
           {!active ? (
             <EmptyState icon="settings" title="未激活角色卡" description="先在角色卡页选择并激活一张角色卡。" />
           ) : (
@@ -257,13 +328,30 @@ export default function Panel(props: PluginSurfaceProps<State>) {
                 <StatCard title="世界书条目" value={active.worldbook.length} />
               </Grid>
               <Field label="好感度（-100 ~ 100）">
-                <Input type="number" value={affection} onChange={(v: string) => setAffection(v)} />
+                <Input
+                  type="number"
+                  value={affection}
+                  onChange={(v: number) => setAffection(Number(v))}
+                  min={-100}
+                  max={100}
+                  step={1}
+                />
               </Field>
               <ActionButton
                 action={setAffectionAct ?? fallbackAction("set_affection_ui")}
                 values={{ value: Number(affection) || 0, card_id: active.id }}
               >
                 更新好感度
+              </ActionButton>
+              <Divider />
+              <Field label="档案摘要（当前关系阶段与剧情进展）">
+                <Textarea value={summary} onChange={(v: string) => setSummary(v)} />
+              </Field>
+              <ActionButton
+                action={setSummaryAct ?? fallbackAction("set_summary_ui")}
+                values={{ summary, card_id: active.id }}
+              >
+                保存摘要
               </ActionButton>
               <Divider />
               <Field label="备注内容">
@@ -278,6 +366,9 @@ export default function Panel(props: PluginSurfaceProps<State>) {
               >
                 加入备注
               </ActionButton>
+              {active.session.notes.length === 0 && (
+                <Text color="muted">暂无备注。</Text>
+              )}
               {active.session.notes.map((n) => (
                 <Field key={n.id} label={n.tag || "备注"}>
                   <Stack>
@@ -305,9 +396,16 @@ export default function Panel(props: PluginSurfaceProps<State>) {
             <Field label="话术正文">
               <Textarea value={snText} onChange={(v: string) => setSnText(v)} />
             </Field>
+            <Field label="保存为全局话术（不绑定当前角色）">
+              <Switch checked={snGlobal} onChange={(v: boolean) => setSnGlobal(v)} />
+            </Field>
             <ActionButton
               action={saveSnippet ?? fallbackAction("save_snippet_ui")}
-              values={{ label: snLabel, snippet: snText, card_id: active?.id ?? "" }}
+              values={{
+                label: snLabel,
+                snippet: snText,
+                card_id: snGlobal || !active ? "" : active.id,
+              }}
               tone="primary"
             >
               保存话术
@@ -317,7 +415,7 @@ export default function Panel(props: PluginSurfaceProps<State>) {
               <Text color="muted">暂无话术片段。</Text>
             )}
             {state.snippets.map((s) => (
-              <Field key={s.id} label={s.label}>
+              <Field key={s.id} label={`${s.label} · ${cardName(s.card_id)}`}>
                 <Stack>
                   <Text color="secondary">{s.snippet}</Text>
                   <ActionButton
@@ -350,6 +448,7 @@ export default function Panel(props: PluginSurfaceProps<State>) {
             </Field>
             <Alert variant="info" title="提示">
               对话仍走 N.E.K.O 宿主通道；本插件只管理角色卡、档案与人设装配，不另起模型后端。
+              数量上限（角色卡 / 每卡备注 / 话术）当前在配置文件 plugin.toml 的 [settings] 中调整。
             </Alert>
             <ActionButton
               action={saveSettings ?? fallbackAction("save_settings")}

@@ -67,11 +67,41 @@ def test_delete_card_reassigns_active_and_unbinds_snippets() -> None:
 
     store.delete_card(first["id"])
     assert store.active_card()["id"] == second["id"]
+    # 挂在被删卡片上的话术降级为全局话术，内容不丢失
     snippets = store.list_snippets()
-    assert [s["label"] for s in snippets] == ["全局话术"]
+    assert [s["label"] for s in snippets] == ["话术A", "全局话术"]
+    assert all(s["card_id"] is None for s in snippets)
 
     store.delete_card(second["id"])
     assert store.active_card() is None
+
+
+def test_repair_drops_corrupt_entries_and_stale_references() -> None:
+    raw = {
+        "active_card_id": "ghost",
+        "cards": [
+            {"id": "a", "name": "A", "session": "bad"},
+            "not a dict",
+            {"id": "a", "name": "duplicate id"},
+            {"name": "no id"},
+        ],
+        "snippets": [
+            {"id": "s1", "label": "绑定到不存在卡片", "snippet": "x", "card_id": "ghost"},
+            {"id": "s2", "label": "ok", "snippet": "y"},
+            "junk",
+        ],
+    }
+    store = TavernStore(raw)
+    cards = store.list_cards()
+    assert [c["id"] for c in cards] == ["a"]
+    assert isinstance(cards[0]["session"], dict)
+    assert cards[0]["session"]["notes"] == []
+    # 失效激活引用清空，而不是指向不存在的卡片
+    assert store.active_card_id() is None
+    assert store.active_card() is None
+    snippets = store.list_snippets()
+    assert [s["id"] for s in snippets] == ["s1", "s2"]
+    assert snippets[0]["card_id"] is None
 
 
 def test_notes_add_delete_and_limit() -> None:

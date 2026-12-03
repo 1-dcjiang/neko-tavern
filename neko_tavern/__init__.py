@@ -17,6 +17,7 @@ from plugin.sdk.plugin import (
     lifecycle,
     neko_plugin,
     plugin_entry,
+    tr,
     ui,
 )
 
@@ -25,6 +26,9 @@ from . import tavern_model as model
 from .tavern_store import StoreError, TavernStore
 
 PLUGIN_ID = "neko_tavern"
+
+# 单个角色卡文件（JSON / PNG）允许读取的最大字节数，防止误传超大文件撑爆内存
+MAX_IMPORT_BYTES = 20 * 1024 * 1024
 
 DEFAULT_SETTINGS: dict[str, Any] = {
     "enabled": True,
@@ -97,6 +101,11 @@ class NekoTavernPlugin(NekoPluginBase):
         if not isinstance(raw, dict):
             self._settings = merged
             return
+        self._settings = self._merge_settings(raw, merged)
+
+    def _merge_settings(self, raw: dict[str, Any], base: dict[str, Any]) -> dict[str, Any]:
+        """按默认值类型解析配置项并钳制范围；非法值保留默认。"""
+        merged = dict(base)
         for key, default in DEFAULT_SETTINGS.items():
             if key not in raw:
                 continue
@@ -114,7 +123,7 @@ class NekoTavernPlugin(NekoPluginBase):
                     self.logger.warning("配置 %s 超出范围 %d~%d，保留默认值", key, low, high)
                     continue
             merged[key] = value
-        self._settings = merged
+        return merged
 
     async def _load_state(self) -> None:
         try:
@@ -127,15 +136,15 @@ class NekoTavernPlugin(NekoPluginBase):
     async def _persist(self) -> None:
         await self.store.set("state", self._store.dump())
 
-    def _t(self, key: str, default: str, **kwargs: Any) -> str:
-        try:
-            return self.i18n.t(key, default=default, **kwargs)
-        except Exception:  # noqa: BLE001 - i18n 缺失回退默认
-            return default
-
     def _check_enabled(self) -> str | None:
         if not self._settings.get("enabled", True):
             return "插件已在设置中关闭，操作未执行"
+        return None
+
+    @staticmethod
+    def _require_id(value: Any, label: str) -> str | None:
+        if not isinstance(value, str) or not value.strip():
+            return f"必须指定{label}"
         return None
 
     @staticmethod
@@ -159,16 +168,25 @@ class NekoTavernPlugin(NekoPluginBase):
         card = model.make_card(fields, source="local")
         return self._store.add_card(card, self._settings["max_cards"])
 
-    async def _import_card(self, card_json: str, file_path: str) -> dict[str, Any]:
+    async def _import_card(self, card_json: Any, file_path: str) -> dict[str, Any]:
         if file_path:
             if not os.path.isabs(file_path):
                 raise StoreError("file_path 必须是绝对路径；请先定位角色卡文件完整路径")
             if not os.path.isfile(file_path):
                 raise StoreError(f"角色卡文件不存在：{file_path}")
+            size = os.path.getsize(file_path)
+            if size > MAX_IMPORT_BYTES:
+                raise StoreError(
+                    f"角色卡文件过大（{size} 字节），上限 {MAX_IMPORT_BYTES} 字节"
+                )
             with open(file_path, "rb") as fh:
                 source: Any = fh.read()
-        else:
+        elif isinstance(card_json, dict):
             source = card_json
+        elif isinstance(card_json, str) and card_json.strip():
+            source = card_json
+        else:
+            raise StoreError("card_json 与 file_path 需至少提供一个")
         parsed = card_importer.parse_st_card(source)
         card = model.make_card(parsed["card"], source="st_import")
         created = self._store.add_card(card, self._settings["max_cards"])
@@ -178,10 +196,13 @@ class NekoTavernPlugin(NekoPluginBase):
 
     @plugin_entry(
         id="list_cards",
-        name="列出角色卡",
-        description=(
-            "列出本插件保存的角色卡（名称、标签、好感度、备注数、世界书条目数）。"
-            "用户想查看已建角色、切换角色前浏览时调用；query 可按名称/标签/描述过滤。"
+        name=tr("entry.list_cards.name", default="列出角色卡"),
+        description=tr(
+            "entry.list_cards.description",
+            default=(
+                "列出本插件保存的角色卡（名称、标签、好感度、备注数、世界书条目数）。"
+                "用户想查看已建角色、切换角色前浏览时调用；query 可按名称/标签/描述过滤。"
+            ),
         ),
         input_schema={
             "type": "object",
@@ -198,16 +219,19 @@ class NekoTavernPlugin(NekoPluginBase):
         cards = model.search_cards(self._store.list_cards(), query)
         return Ok({
             "cards": [model.brief_card(c) for c in cards],
-            "active_card_id": self._store.dump().get("active_card_id"),
+            "active_card_id": self._store.active_card_id(),
             "count": len(cards),
         })
 
     @plugin_entry(
         id="get_card",
-        name="读取角色卡",
-        description=(
-            "读取一张角色卡的完整字段（描述/性格/场景/开场白/示例对话/世界书条目/话术等）。"
-            "不传 card_id 时返回当前激活角色卡。"
+        name=tr("entry.get_card.name", default="读取角色卡"),
+        description=tr(
+            "entry.get_card.description",
+            default=(
+                "读取一张角色卡的完整字段（描述/性格/场景/开场白/示例对话/世界书条目/话术等）。"
+                "不传 card_id 时返回当前激活角色卡。"
+            ),
         ),
         input_schema={
             "type": "object",
@@ -220,17 +244,23 @@ class NekoTavernPlugin(NekoPluginBase):
         blocked = self._check_enabled()
         if blocked:
             return Err(SdkError(blocked))
-        target = self._get_active_id(card_id)
-        card = self._store.get_card(target)
+        try:
+            target = self._get_active_id(card_id)
+            card = self._store.get_card(target)
+        except StoreError as exc:
+            return Err(SdkError(str(exc)))
         return Ok({"card": card, "brief": model.brief_card(card)})
 
     @plugin_entry(
         id="create_card",
-        name="新建角色卡",
-        description=(
-            "新建一张角色卡。name 必填；其余为可选设定字段。"
-            "⚠️ 只保存到本插件私有库，不会改写宿主本体人格；worldbook 为世界书条目列表，"
-            "每条含 keys(触发词)、content(条目内容)、comment(备注)、constant(是否常驻)、order(排序)。"
+        name=tr("entry.create_card.name", default="新建角色卡"),
+        description=tr(
+            "entry.create_card.description",
+            default=(
+                "新建一张角色卡。name 必填；其余为可选设定字段。"
+                "⚠️ 只保存到本插件私有库，不会改写宿主本体人格；worldbook 为世界书条目列表，"
+                "每条含 keys(触发词)、content(条目内容)、comment(备注)、constant(是否常驻)、order(排序)。"
+            ),
         ),
         input_schema={
             "type": "object",
@@ -252,9 +282,9 @@ class NekoTavernPlugin(NekoPluginBase):
         blocked = self._check_enabled()
         if blocked:
             return Err(SdkError(blocked))
-        fields = {"name": name, "description": description}
+        fields: dict[str, Any] = {"name": name, "description": description}
         for key in ("personality", "scenario", "first_mes", "mes_example",
-                    "system_prompt", "tags"):
+                    "system_prompt", "tags", "greetings", "worldbook"):
             if key in _:
                 fields[key] = _[key]
         try:
@@ -266,8 +296,11 @@ class NekoTavernPlugin(NekoPluginBase):
 
     @plugin_entry(
         id="update_card",
-        name="更新角色卡",
-        description="更新指定角色卡的可编辑字段；只写入传入的字段，未传字段保持不变。",
+        name=tr("entry.update_card.name", default="更新角色卡"),
+        description=tr(
+            "entry.update_card.description",
+            default="更新指定角色卡的可编辑字段；只写入传入的字段，未传字段保持不变。card_id 必填。",
+        ),
         input_schema={
             "type": "object",
             "properties": {
@@ -280,6 +313,7 @@ class NekoTavernPlugin(NekoPluginBase):
                 "mes_example": {"type": "string"},
                 "system_prompt": {"type": "string"},
                 "tags": {"type": "array", "items": {"type": "string"}},
+                "worldbook": {"type": "array", "items": {"type": "object"}},
             },
             "required": ["card_id"],
         },
@@ -288,7 +322,10 @@ class NekoTavernPlugin(NekoPluginBase):
         blocked = self._check_enabled()
         if blocked:
             return Err(SdkError(blocked))
-        fields = {k: v for k, v in _.items() if k != "card_id"}
+        invalid = self._require_id(card_id, "card_id")
+        if invalid:
+            return Err(SdkError(invalid))
+        fields = {k: v for k, v in _.items() if k not in ("card_id", "id")}
         try:
             card = self._store.update_card(card_id, fields)
             await self._persist()
@@ -298,10 +335,13 @@ class NekoTavernPlugin(NekoPluginBase):
 
     @plugin_entry(
         id="delete_card",
-        name="删除角色卡",
-        description=(
-            "删除指定角色卡及其会话档案、挂在该卡上的话术。"
-            "⚠️ 不可撤销；开启了“破坏性操作确认”时必须 confirmed=true 才执行。"
+        name=tr("entry.delete_card.name", default="删除角色卡"),
+        description=tr(
+            "entry.delete_card.description",
+            default=(
+                "删除指定角色卡及其会话档案；挂在该卡上的话术降级为全局话术。"
+                "⚠️ 不可撤销；开启了“破坏性操作确认”时必须 confirmed=true 才执行。"
+            ),
         ),
         input_schema={
             "type": "object",
@@ -316,6 +356,9 @@ class NekoTavernPlugin(NekoPluginBase):
         blocked = self._check_enabled()
         if blocked:
             return Err(SdkError(blocked))
+        invalid = self._require_id(card_id, "card_id")
+        if invalid:
+            return Err(SdkError(invalid))
         if self._settings.get("confirm_destructive", True) and self._destructive_blocked(confirmed):
             return Err(SdkError("删除不可撤销：请确认后传 confirmed=true 再执行"))
         try:
@@ -327,8 +370,11 @@ class NekoTavernPlugin(NekoPluginBase):
 
     @plugin_entry(
         id="activate_card",
-        name="激活角色卡",
-        description="把指定角色卡设为当前激活角色；后续人设装配与会话档案都挂到这张卡上。",
+        name=tr("entry.activate_card.name", default="激活角色卡"),
+        description=tr(
+            "entry.activate_card.description",
+            default="把指定角色卡设为当前激活角色；后续人设装配与会话档案都挂到这张卡上。",
+        ),
         input_schema={
             "type": "object",
             "properties": {
@@ -341,6 +387,9 @@ class NekoTavernPlugin(NekoPluginBase):
         blocked = self._check_enabled()
         if blocked:
             return Err(SdkError(blocked))
+        invalid = self._require_id(card_id, "card_id")
+        if invalid:
+            return Err(SdkError(invalid))
         try:
             card = self._store.activate(card_id)
             await self._persist()
@@ -350,11 +399,15 @@ class NekoTavernPlugin(NekoPluginBase):
 
     @plugin_entry(
         id="import_st_card",
-        name="导入酒馆角色卡",
-        description=(
-            "导入 SillyTavern 角色卡：接受 JSON 文本或 .json/.png 角色卡文件的绝对路径。"
-            "支持 V1 扁平卡与 V2/V3 data 包裹卡（含内嵌世界书）；不兼容字段跳过并在 meta.skipped_fields 列出。"
-            "⚠️ file_path 必须是绝对路径。"
+        name=tr("entry.import_st_card.name", default="导入酒馆角色卡"),
+        description=tr(
+            "entry.import_st_card.description",
+            default=(
+                "导入 SillyTavern 角色卡：接受 JSON 文本或 .json/.png 角色卡文件的绝对路径。"
+                "支持 V1 扁平卡与 V2/V3 data 包裹卡（含内嵌世界书，禁用条目自动跳过）；"
+                "不兼容字段跳过并在 meta.skipped_fields 列出。不会自动激活，需再调用 activate_card。"
+                "⚠️ file_path 必须是绝对路径。"
+            ),
         ),
         input_schema={
             "type": "object",
@@ -378,8 +431,11 @@ class NekoTavernPlugin(NekoPluginBase):
 
     @plugin_entry(
         id="export_cards",
-        name="导出角色卡",
-        description="导出全部角色卡（含会话档案与世界书）为 JSON 数据，供备份或迁移。",
+        name=tr("entry.export_cards.name", default="导出角色卡"),
+        description=tr(
+            "entry.export_cards.description",
+            default="导出全部角色卡（含会话档案与世界书）为 JSON 数据，供备份或迁移。",
+        ),
         input_schema={"type": "object", "properties": {}},
     )
     async def export_cards(self, **_):
@@ -389,16 +445,20 @@ class NekoTavernPlugin(NekoPluginBase):
         return Ok({
             "cards": self._store.list_cards(),
             "snippets": self._store.list_snippets(),
+            "active_card_id": self._store.active_card_id(),
             "count": len(self._store.list_cards()),
         })
 
     @plugin_entry(
         id="get_active_persona",
-        name="取当前角色人设",
-        description=(
-            "装配当前激活角色的人设（描述/性格/场景/常驻世界书/可选示例对话/系统提示）。"
-            "开始角色扮演、或用户要求代入当前角色时调用；返回 persona_text 供模型采用角色口吻。"
-            "没有激活角色时返回空人设，不要编造角色设定。"
+        name=tr("entry.get_active_persona.name", default="取当前角色人设"),
+        description=tr(
+            "entry.get_active_persona.description",
+            default=(
+                "装配当前激活角色的人设（描述/性格/场景/常驻世界书/可选示例对话/系统提示）。"
+                "开始角色扮演、或用户要求代入当前角色时调用；返回 persona_text 供模型采用角色口吻。"
+                "没有激活角色时返回空人设，不要编造角色设定。"
+            ),
         ),
         input_schema={
             "type": "object",
@@ -419,21 +479,23 @@ class NekoTavernPlugin(NekoPluginBase):
         include_ex = self._settings["include_example_in_persona"]
         if include_example is not None:
             include_ex = bool(include_example)
-        persona = model.assemble_persona(
+        return Ok(model.assemble_persona(
             card,
             include_worldbook=self._settings["include_worldbook_in_persona"],
             include_example=include_ex,
-        )
-        return Ok(persona)
+        ))
 
     # ── AI 入口：会话档案 ─────────────────────────────────────────────────
 
     @plugin_entry(
         id="add_session_note",
-        name="记录角色档案备注",
-        description=(
-            "往指定角色（默认当前激活角色）的会话档案写一条备注：偏好、关系进展、约定、伏笔等。"
-            "pinned=true 表示长期保留；tag 为可选归类。"
+        name=tr("entry.add_session_note.name", default="记录角色档案备注"),
+        description=tr(
+            "entry.add_session_note.description",
+            default=(
+                "往指定角色（默认当前激活角色）的会话档案写一条备注：偏好、关系进展、约定、伏笔等。"
+                "pinned=true 表示长期保留；tag 为可选归类。"
+            ),
         ),
         input_schema={
             "type": "object",
@@ -451,6 +513,8 @@ class NekoTavernPlugin(NekoPluginBase):
         blocked = self._check_enabled()
         if blocked:
             return Err(SdkError(blocked))
+        if not model.sanitize_text(text, model.MAX_NOTE_TEXT):
+            return Err(SdkError("备注内容不能为空"))
         try:
             target = self._get_active_id(card_id)
             note = model.make_note(text, tag, pinned)
@@ -462,8 +526,11 @@ class NekoTavernPlugin(NekoPluginBase):
 
     @plugin_entry(
         id="list_session_notes",
-        name="读取角色会话档案",
-        description="读取指定角色（默认当前角色）的会话档案：好感度、摘要、备注列表。",
+        name=tr("entry.list_session_notes.name", default="读取角色会话档案"),
+        description=tr(
+            "entry.list_session_notes.description",
+            default="读取指定角色（默认当前角色）的会话档案：好感度、摘要、备注列表。",
+        ),
         input_schema={
             "type": "object",
             "properties": {
@@ -480,13 +547,16 @@ class NekoTavernPlugin(NekoPluginBase):
             card = self._store.get_card(target)
         except StoreError as exc:
             return Err(SdkError(str(exc)))
-        sess = card.get("session") or {}
-        return Ok({"card_id": target, "session": sess, "brief": model.brief_card(card)})
+        return Ok({"card_id": target, "session": dict(card.get("session") or {}),
+                   "brief": model.brief_card(card)})
 
     @plugin_entry(
         id="delete_session_note",
-        name="删除档案备注",
-        description="删除指定角色的一条档案备注；开启破坏性确认时需 confirmed=true。",
+        name=tr("entry.delete_session_note.name", default="删除档案备注"),
+        description=tr(
+            "entry.delete_session_note.description",
+            default="删除指定角色的一条档案备注；开启破坏性确认时需 confirmed=true。",
+        ),
         input_schema={
             "type": "object",
             "properties": {
@@ -502,6 +572,9 @@ class NekoTavernPlugin(NekoPluginBase):
         blocked = self._check_enabled()
         if blocked:
             return Err(SdkError(blocked))
+        invalid = self._require_id(note_id, "note_id")
+        if invalid:
+            return Err(SdkError(invalid))
         if self._settings.get("confirm_destructive", True) and self._destructive_blocked(confirmed):
             return Err(SdkError("删除不可撤销：请确认后传 confirmed=true 再执行"))
         try:
@@ -514,8 +587,11 @@ class NekoTavernPlugin(NekoPluginBase):
 
     @plugin_entry(
         id="set_affection",
-        name="更新角色好感度",
-        description="记录指定角色（默认当前角色）的好感度，范围 -100~100。",
+        name=tr("entry.set_affection.name", default="更新角色好感度"),
+        description=tr(
+            "entry.set_affection.description",
+            default="记录指定角色（默认当前角色）的好感度，范围 -100~100，超出自动钳制。",
+        ),
         input_schema={
             "type": "object",
             "properties": {
@@ -531,7 +607,40 @@ class NekoTavernPlugin(NekoPluginBase):
             return Err(SdkError(blocked))
         try:
             target = self._get_active_id(card_id)
-            sess = self._store.set_affection(target, value)
+            sess = self._store.set_affection(target, model.clamp_affection(value))
+            await self._persist()
+        except StoreError as exc:
+            return Err(SdkError(str(exc)))
+        return Ok({"session": sess})
+
+    @plugin_entry(
+        id="set_session_summary",
+        name=tr("entry.set_session_summary.name", default="更新角色档案摘要"),
+        description=tr(
+            "entry.set_session_summary.description",
+            default=(
+                "写入指定角色（默认当前角色）的档案摘要：一段话概括当前关系阶段与剧情进展，"
+                "覆盖旧摘要。剧情推进到新阶段、或用户要求总结当前故事时调用。"
+            ),
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "summary": {"type": "string", "description": "摘要正文，一段话"},
+                "card_id": {"type": "string", "description": "目标角色卡 id，留空取当前角色"},
+            },
+            "required": ["summary"],
+        },
+    )
+    async def set_session_summary(self, summary: str = "", card_id: str = "", **_):
+        blocked = self._check_enabled()
+        if blocked:
+            return Err(SdkError(blocked))
+        if not model.sanitize_text(summary, model.MAX_DESCRIPTION):
+            return Err(SdkError("摘要内容不能为空"))
+        try:
+            target = self._get_active_id(card_id)
+            sess = self._store.set_summary(target, summary)
             await self._persist()
         except StoreError as exc:
             return Err(SdkError(str(exc)))
@@ -541,8 +650,11 @@ class NekoTavernPlugin(NekoPluginBase):
 
     @plugin_entry(
         id="list_snippets",
-        name="列出话术片段",
-        description="列出快捷话术片段；可按角色卡过滤，不传返回全部。",
+        name=tr("entry.list_snippets.name", default="列出话术片段"),
+        description=tr(
+            "entry.list_snippets.description",
+            default="列出快捷话术片段；可按角色卡过滤，不传返回全部（含全局话术）。",
+        ),
         input_schema={
             "type": "object",
             "properties": {
@@ -559,8 +671,11 @@ class NekoTavernPlugin(NekoPluginBase):
 
     @plugin_entry(
         id="create_snippet",
-        name="新建话术片段",
-        description="保存一条快捷话术；可挂到指定角色卡，也可作为全局话术。",
+        name=tr("entry.create_snippet.name", default="新建话术片段"),
+        description=tr(
+            "entry.create_snippet.description",
+            default="保存一条快捷话术；可挂到指定角色卡，也可作为全局话术。",
+        ),
         input_schema={
             "type": "object",
             "properties": {
@@ -578,6 +693,10 @@ class NekoTavernPlugin(NekoPluginBase):
             return Err(SdkError(blocked))
         if not model.sanitize_text(label, model.MAX_LABEL, False):
             return Err(SdkError("话术标签不能为空"))
+        if not model.sanitize_text(snippet, model.MAX_SNIPPET):
+            return Err(SdkError("话术正文不能为空"))
+        if card_id and card_id not in {c["id"] for c in self._store.list_cards()}:
+            return Err(SdkError(f"角色卡不存在：{card_id}"))
         try:
             item = model.make_snippet(label, snippet, card_id or None)
             self._store.add_snippet(item, self._settings["max_snippets"])
@@ -588,8 +707,11 @@ class NekoTavernPlugin(NekoPluginBase):
 
     @plugin_entry(
         id="delete_snippet",
-        name="删除话术片段",
-        description="删除一条快捷话术；开启破坏性确认时需 confirmed=true。",
+        name=tr("entry.delete_snippet.name", default="删除话术片段"),
+        description=tr(
+            "entry.delete_snippet.description",
+            default="删除一条快捷话术；开启破坏性确认时需 confirmed=true。",
+        ),
         input_schema={
             "type": "object",
             "properties": {
@@ -603,6 +725,9 @@ class NekoTavernPlugin(NekoPluginBase):
         blocked = self._check_enabled()
         if blocked:
             return Err(SdkError(blocked))
+        invalid = self._require_id(snippet_id, "snippet_id")
+        if invalid:
+            return Err(SdkError(invalid))
         if self._settings.get("confirm_destructive", True) and self._destructive_blocked(confirmed):
             return Err(SdkError("删除不可撤销：请确认后传 confirmed=true 再执行"))
         try:
@@ -616,49 +741,66 @@ class NekoTavernPlugin(NekoPluginBase):
 
     @ui.context(id="dashboard")
     async def dashboard_context(self):
-        active = self._store.active_card()
         return {
             "config": dict(self._settings),
-            "active_card_id": self._store.dump().get("active_card_id"),
+            "active_card_id": self._store.active_card_id(),
             "cards": [model.brief_card(c) for c in self._store.list_cards()],
-            "active": active,
+            "active": self._store.active_card(),
             "snippets": self._store.list_snippets(),
             "status": {"ready": self._ready, "enabled": self._settings.get("enabled", True)},
         }
 
-    @ui.action(id="save_card", label="保存角色卡", tone="primary", refresh_context=True)
+    @ui.action(
+        id="save_card",
+        label=tr("ui.save_card.label", default="保存角色卡"),
+        tone="primary",
+        refresh_context=True,
+    )
     async def save_card(self, card: dict[str, Any] | None = None, **_):
+        """面板保存：带 card_id 更新；不带则新建并自动设为当前角色。"""
         blocked = self._check_enabled()
         if blocked:
             return Err(SdkError(blocked))
         if not isinstance(card, dict):
             return Err(SdkError("card 必须是对象"))
         try:
-            card_id = card.get("card_id") or card.get("id") or ""
+            card_id = str(card.get("card_id") or card.get("id") or "").strip()
             if card_id:
-                updated = self._store.update_card(card_id, card)
-                result = {"card": updated, "brief": model.brief_card(updated)}
+                payload = {k: v for k, v in card.items() if k not in ("card_id", "id")}
+                result = await self.update_card(card_id=card_id, **payload)
             else:
                 created = await self._create_card(card)
-                result = {"card": created, "brief": model.brief_card(created)}
-            await self._persist()
+                self._store.activate(created["id"])
+                await self._persist()
+                result = Ok({"card": created, "brief": model.brief_card(created)})
         except StoreError as exc:
             return Err(SdkError(str(exc)))
-        return Ok(result)
+        return result
 
-    @ui.action(id="import_card", label="导入酒馆卡", refresh_context=True)
+    @ui.action(
+        id="import_card",
+        label=tr("ui.import_card.label", default="导入酒馆卡"),
+        refresh_context=True,
+    )
     async def import_card(self, card_json: str = "", file_path: str = "", **_):
+        """面板导入：成功后自动把导入的卡设为当前角色。"""
         blocked = self._check_enabled()
         if blocked:
             return Err(SdkError(blocked))
         try:
             result = await self._import_card(card_json, file_path)
+            self._store.activate(result["card"]["id"])
             await self._persist()
         except (StoreError, card_importer.CardImportError) as exc:
             return Err(SdkError(str(exc)))
         return Ok(result)
 
-    @ui.action(id="save_settings", label="保存设置", tone="primary", refresh_context=True)
+    @ui.action(
+        id="save_settings",
+        label=tr("ui.save_settings.label", default="保存设置"),
+        tone="primary",
+        refresh_context=True,
+    )
     async def save_settings(self, config: dict[str, Any] | None = None, **_):
         if not isinstance(config, dict):
             return Err(SdkError("config 必须是对象"))
@@ -672,51 +814,92 @@ class NekoTavernPlugin(NekoPluginBase):
                 else:
                     value = int(config[key])
             except (TypeError, ValueError, OverflowError):
+                self.logger.warning("设置 %s 类型不合法，忽略该值", key)
                 continue
             if key in _SETTING_RANGES:
                 low, high = _SETTING_RANGES[key]
                 if not low <= value <= high:
-                    self.logger.warning("配置 %s 超出范围 %d~%d，忽略该值", key, low, high)
+                    self.logger.warning("设置 %s 超出范围 %d~%d，忽略该值", key, low, high)
                     continue
             updates[key] = value
-        try:
-            await self.config.update({"settings": updates})
-        except Exception as exc:  # noqa: BLE001
-            return Err(SdkError(f"写回设置失败: {exc}"))
-        self._settings.update(updates)
+        if updates:
+            try:
+                await self.config.update({"settings": updates}, timeout=5.0)
+            except Exception as exc:  # noqa: BLE001
+                return Err(SdkError(f"写回设置失败: {exc}"))
+            self._settings.update(updates)
         return Ok({"config": dict(self._settings)})
 
     # ── UI action 薄包装：复用 AI 入口逻辑，供面板按钮调用 ─────────────────────
 
-    @ui.action(id="activate_card_ui", label="设为当前", refresh_context=True)
+    @ui.action(
+        id="activate_card_ui",
+        label=tr("ui.activate_card.label", default="设为当前"),
+        refresh_context=True,
+    )
     async def activate_card_ui(self, card_id: str = "", **_):
         return await self.activate_card(card_id=card_id)
 
-    @ui.action(id="delete_card_ui", label="删除卡片", tone="danger", refresh_context=True)
+    @ui.action(
+        id="delete_card_ui",
+        label=tr("ui.delete_card.label", default="删除卡片"),
+        tone="danger",
+        refresh_context=True,
+    )
     async def delete_card_ui(self, card_id: str = "", confirmed: bool = True, **_):
         return await self.delete_card(card_id=card_id, confirmed=confirmed)
 
-    @ui.action(id="add_note_ui", label="加入备注", refresh_context=True)
+    @ui.action(
+        id="add_note_ui",
+        label=tr("ui.add_note.label", default="加入备注"),
+        refresh_context=True,
+    )
     async def add_note_ui(self, text: str = "", tag: str = "",
                           pinned: bool = False, card_id: str = "", **_):
         return await self.add_session_note(
             text=text, tag=tag, pinned=pinned, card_id=card_id)
 
-    @ui.action(id="delete_note_ui", label="删除备注", tone="danger", refresh_context=True)
+    @ui.action(
+        id="delete_note_ui",
+        label=tr("ui.delete_note.label", default="删除备注"),
+        tone="danger",
+        refresh_context=True,
+    )
     async def delete_note_ui(self, note_id: str = "", card_id: str = "",
                              confirmed: bool = True, **_):
         return await self.delete_session_note(
             note_id=note_id, card_id=card_id, confirmed=confirmed)
 
-    @ui.action(id="set_affection_ui", label="更新好感度", refresh_context=True)
+    @ui.action(
+        id="set_affection_ui",
+        label=tr("ui.set_affection.label", default="更新好感度"),
+        refresh_context=True,
+    )
     async def set_affection_ui(self, value: int = 0, card_id: str = "", **_):
         return await self.set_affection(value=value, card_id=card_id)
 
-    @ui.action(id="save_snippet_ui", label="保存话术", refresh_context=True)
+    @ui.action(
+        id="set_summary_ui",
+        label=tr("ui.set_summary.label", default="保存摘要"),
+        refresh_context=True,
+    )
+    async def set_summary_ui(self, summary: str = "", card_id: str = "", **_):
+        return await self.set_session_summary(summary=summary, card_id=card_id)
+
+    @ui.action(
+        id="save_snippet_ui",
+        label=tr("ui.save_snippet.label", default="保存话术"),
+        refresh_context=True,
+    )
     async def save_snippet_ui(self, label: str = "", snippet: str = "",
                                card_id: str = "", **_):
         return await self.create_snippet(label=label, snippet=snippet, card_id=card_id)
 
-    @ui.action(id="delete_snippet_ui", label="删除话术", tone="danger", refresh_context=True)
+    @ui.action(
+        id="delete_snippet_ui",
+        label=tr("ui.delete_snippet.label", default="删除话术"),
+        tone="danger",
+        refresh_context=True,
+    )
     async def delete_snippet_ui(self, snippet_id: str = "", confirmed: bool = True, **_):
         return await self.delete_snippet(snippet_id=snippet_id, confirmed=confirmed)
