@@ -36,5 +36,7 @@
   "sourceAssistant": "角色",
   "sourceCharacter": "角色卡",
   "sourceScript": "脚本",
-  "close": "关闭"
+  "close": "关闭",
+  "language": "语言",
+  "auto": "自动"
 }

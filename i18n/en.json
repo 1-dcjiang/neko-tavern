@@ -36,5 +36,7 @@
   "sourceAssistant": "Character",
   "sourceCharacter": "Character card",
   "sourceScript": "Script",
-  "close": "Close"
+  "close": "Close",
+  "language": "Language",
+  "auto": "Auto"
 }

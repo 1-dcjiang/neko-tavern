@@ -35,7 +35,20 @@
 | 检查 | 结果 |
 |---|---|
 | `node --check index.js` | 通过 |
-| `node tests/contract.mjs` | 通过（版本一致、manifest 字段、必需文件、安全写法、i18n 键一致、CSS 配平） |
-| `node tests/smoke.mjs` | 19 项断言通过 |
+| `node tests/contract.mjs` | 通过（版本一致、manifest 字段、必需文件、安全写法、i18n 键一致、CSS 配平、IIFE 隔离） |
+| `node tests/smoke.mjs` | 32 项断言通过 |
 | CI `verify.yml` | GitHub Actions 运行成功 |
 | 真实宿主端到端 | ❌ 未执行，见 `UNVERIFIED.md` U-01 / U-02 |
+
+## 4. 五轮循环深审补充（F8–F15）
+
+| 编号 | 自检结论 | 核实 | 处理 |
+|---|---|---|---|
+| F8 | 持久化的旧数据未做字段归一，缺字段/脏类型可能渲染异常 | ✅ 成立 | 加载时经 `normalizeMemoryEntry` / `normalizeQuickReply` 清洗并丢弃非法条目；设置经 `normalizeSettings` 做布尔/范围/语言白名单归一 |
+| F9 | 面板宽度可被持久化值带到范围外，语言值未校验 | ✅ 成立 | `clampPanelWidth` 钳制到 300–480 并按 10 步进；非法语言回退 `auto` |
+| F10 | 语言设置无 UI 入口，只能改存储 | ✅ 成立 | 底部新增语言下拉（自动 / 简体中文 / English），切换后重绘当前面板 |
+| F11 | 脚本顶层词名可能与其他扩展全局词冲突 | ✅ 成立 | 整包包裹 IIFE，仅通过 `window.ToolboxExtension` 暴露接口 |
+| F12 | 消息到达后整表重绘会打断正在输入的表单 | ✅ 成立 | 消息事件只刷新统计块；聊天切换/世界书更新才按标签重绘 |
+| F13 | 固定记忆未优先排序；排序逻辑内嵌渲染函数不可测 | ✅ 成立 | 抽出纯函数 `sortPinnedFirst`，固定条目置顶并纳入冒烟测试 |
+| F14 | 发布包名不含版本，缺 sha256 之外的版本溯源 | ✅ 成立 | `release.yml` 从 `VERSION.txt` 读版本，产出版本化 ZIP 与 `.sha256` |
+| F15 | 契约测试未覆盖 manifest 数组字段、IIFE 闭合、i18n 键与内置字典一致性 | ✅ 成立 | 补充对应静态断言；新增语言/自动等键的双语文案 |

@@ -114,6 +114,30 @@ assert(stats.user === 2, 'stats counts user messages');
 assert(stats.assistant === 1, 'stats counts assistant messages');
 assert(stats.roughTokens === Math.ceil(7 / 4), 'stats estimates rough tokens');
 
+const normalizedSettings = internals.normalizeSettings({
+  settings: { panelWidth: 9999, language: 'fr', compactMode: 'yes', confirmDestructive: 0 },
+});
+assert(normalizedSettings.panelWidth === 480, 'panelWidth clamps to max');
+assert(normalizedSettings.language === 'auto', 'invalid language falls back to auto');
+assert(normalizedSettings.compactMode === true, 'compactMode coerces to boolean');
+assert(normalizedSettings.confirmDestructive === false, 'confirmDestructive coerces to boolean');
+
+assert(internals.clampPanelWidth(200) === 300, 'clampPanelWidth lower bound');
+assert(internals.clampPanelWidth(600) === 480, 'clampPanelWidth upper bound');
+assert(internals.clampPanelWidth(355) === 360, 'clampPanelWidth steps by 10');
+
+const validMemory = internals.normalizeMemoryEntry({ text: '  记  ', tag: 't', source: 'script' });
+assert(validMemory.text === '记', 'memory entry normalizes text');
+assert(validMemory.pinned === false, 'memory entry defaults pinned false');
+assert(internals.normalizeMemoryEntry({ text: '  ' }) === null, 'empty memory entry rejected');
+
+const validReply = internals.normalizeQuickReply({ label: 'l', snippet: 's' });
+assert(validReply.label === 'l' && validReply.snippet === 's', 'quick reply normalizes');
+assert(internals.normalizeQuickReply({ label: '', snippet: 's' }) === null, 'empty reply rejected');
+
+const sorted = internals.sortPinnedFirst([{ pinned: false }, { pinned: true }]);
+assert(sorted[0].pinned === true && sorted[1].pinned === false, 'pinned entries sort first');
+
 const state = internals.getState();
 assert(Array.isArray(state.memories), 'state exposes memories array');
 assert(Array.isArray(state.quickReplies), 'state exposes quick replies array');

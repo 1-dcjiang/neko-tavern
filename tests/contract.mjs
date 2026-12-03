@@ -29,6 +29,10 @@ for (const field of ['display_name', 'js', 'css', 'author', 'homePage', 'descrip
 }
 assert(manifest.js === 'index.js', 'manifest.js must point to index.js');
 assert(manifest.css === 'style.css', 'manifest.css must point to style.css');
+assert(Array.isArray(manifest.requires), 'manifest.requires must be an array');
+assert(Array.isArray(manifest.optional), 'manifest.optional must be an array');
+assert(Array.isArray(manifest.dependencies), 'manifest.dependencies must be an array');
+assert(typeof manifest.auto_update === 'boolean', 'manifest.auto_update must be a boolean');
 
 const requiredFiles = [
   'README.md',
@@ -51,12 +55,17 @@ assert(!/\beval\s*\(/.test(index), 'index.js must not use eval()');
 assert(!/document\.write\s*\(/.test(index), 'index.js must not use document.write()');
 assert(index.includes('textContent'), 'index.js should write user-facing text via textContent');
 assert(index.includes('extensionSettings'), 'index.js should persist under extensionSettings');
+assert(index.includes('(() => {'), 'index.js should be wrapped in an IIFE');
+assert(/\}\)\(\);\s*$/.test(index.trim()), 'index.js IIFE must close at end of file');
 
 const en = readJson('i18n/en.json');
 const zh = readJson('i18n/zh-CN.json');
 const enKeys = Object.keys(en).sort();
 const zhKeys = Object.keys(zh).sort();
 assert(JSON.stringify(enKeys) === JSON.stringify(zhKeys), 'i18n en/zh-CN keys must match');
+for (const key of enKeys) {
+  assert(index.includes(`${key}:`), `i18n key "${key}" missing from index.js dictionary`);
+}
 
 const css = readText('style.css');
 const openBraces = (css.match(/{/g) || []).length;

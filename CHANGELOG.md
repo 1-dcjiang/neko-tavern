@@ -15,6 +15,8 @@
 - 本地持久化到 `extensionSettings.SillyTavernToolbox`。
 - 内置 zh-CN / en 国际化字典，外置 `i18n/` JSON 参照文件。
 - `VERSION.txt` 版本单一事实源，契约测试强制 manifest / package 版本一致。
-- 静态契约测试 `tests/contract.mjs` 与 VM 沙箱冒烟测试 `tests/smoke.mjs`。
-- GitHub Actions：`verify.yml` 跑语法检查、契约与冒烟；`release.yml` 打 tag 后打包 ZIP + sha256 并创建 Release。
+- 持久化数据加载时做归一化与有效性过滤：设置类型/范围校验、记忆与快捷回复字段清洗、非法条目丢弃。
+- 订阅 `MESSAGE_SENT` / `CHAT_CHANGED` / `WORLDINFO_UPDATED` 事件刷新面板与统计。
+- 静态契约测试 `tests/contract.mjs` 与 VM 沙箱冒烟测试 `tests/smoke.mjs`，覆盖归一化、排序、设置钳制等纯逻辑。
+- GitHub Actions：`verify.yml` 跑语法检查、契约与冒烟；`release.yml` 打 tag 后打包版本化 ZIP + sha256 并创建 Release。
 - 使用指南、设计说明、示例配置、自检对照、未完成事项清单与 AGPL-3.0 许可证。

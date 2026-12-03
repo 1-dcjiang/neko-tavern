@@ -10,13 +10,16 @@
  * - 聊天辅助：快捷回复与当前对话统计。
  */
 
+(() => {
 const EXTENSION_NAME = 'Toolbox';
-const EXTENSION_DIR = 'sillytavern-toolbox';
 const SETTINGS_KEY = 'SillyTavernToolbox';
 
 const MAX_MEMORY_TEXT = 5000;
 const MAX_SNIPPET = 1000;
 const MAX_TAG = 30;
+const PANEL_WIDTH_MIN = 300;
+const PANEL_WIDTH_MAX = 480;
+const LANGUAGE_OPTIONS = ['auto', 'zh-CN', 'en'];
 
 const DEFAULT_SETTINGS = Object.freeze({
   compactMode: false,
@@ -72,6 +75,8 @@ const I18N = {
     sourceCharacter: '角色卡',
     sourceScript: '脚本',
     close: '关闭',
+    language: '语言',
+    auto: '自动',
   },
   en: {
     subtitle: 'Multi-tab toolbox',
@@ -112,6 +117,8 @@ const I18N = {
     sourceCharacter: 'Character card',
     sourceScript: 'Script',
     close: 'Close',
+    language: 'Language',
+    auto: 'Auto',
   },
 };
 
@@ -157,6 +164,53 @@ function mergeSettings(stored, defaults) {
   return base;
 }
 
+function clampPanelWidth(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return DEFAULT_SETTINGS.panelWidth;
+  const stepped = Math.round(n / 10) * 10;
+  return Math.min(PANEL_WIDTH_MAX, Math.max(PANEL_WIDTH_MIN, stepped));
+}
+
+function normalizeSettings(stored) {
+  const base = mergeSettings(stored?.settings, DEFAULT_SETTINGS);
+  const language = LANGUAGE_OPTIONS.includes(base.language) ? base.language : 'auto';
+  return {
+    compactMode: Boolean(base.compactMode),
+    debugMode: Boolean(base.debugMode),
+    panelWidth: clampPanelWidth(base.panelWidth),
+    confirmDestructive: base.confirmDestructive === undefined ? true : Boolean(base.confirmDestructive),
+    language,
+  };
+}
+
+function normalizeMemoryEntry(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const text = sanitizeText(raw.text, MAX_MEMORY_TEXT);
+  if (!text) return null;
+  return {
+    id: typeof raw.id === 'string' && raw.id ? raw.id : uid(),
+    text,
+    tag: sanitizeText(raw.tag, MAX_TAG),
+    source: sanitizeText(raw.source, MAX_TAG) || 'user',
+    createdAt: Number(raw.createdAt) || Date.now(),
+    updatedAt: Number(raw.updatedAt) || Date.now(),
+    pinned: Boolean(raw.pinned),
+  };
+}
+
+function normalizeQuickReply(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const label = sanitizeText(raw.label, MAX_TAG);
+  const snippet = sanitizeText(raw.snippet, MAX_SNIPPET);
+  if (!label || !snippet) return null;
+  return {
+    id: typeof raw.id === 'string' && raw.id ? raw.id : uid(),
+    label,
+    snippet,
+    createdAt: Number(raw.createdAt) || Date.now(),
+  };
+}
+
 function sanitizeText(value, limit = MAX_MEMORY_TEXT) {
   const text = String(value ?? '').replace(/\s+/g, ' ').trim();
   return text.slice(0, limit);
@@ -172,10 +226,16 @@ function uid() {
 function loadState() {
   const context = getContext();
   const stored = context?.extensionSettings?.[SETTINGS_KEY];
+  const memories = Array.isArray(stored?.memories)
+    ? stored.memories.map(normalizeMemoryEntry).filter(Boolean)
+    : [];
+  const quickReplies = Array.isArray(stored?.quickReplies)
+    ? stored.quickReplies.map(normalizeQuickReply).filter(Boolean)
+    : [];
   state = {
-    settings: mergeSettings(stored?.settings, DEFAULT_SETTINGS),
-    memories: Array.isArray(stored?.memories) ? stored.memories : [],
-    quickReplies: Array.isArray(stored?.quickReplies) ? stored.quickReplies : [],
+    settings: normalizeSettings(stored),
+    memories,
+    quickReplies,
   };
 }
 
@@ -252,6 +312,10 @@ function filterEntries(entries, query) {
   });
 }
 
+function sortPinnedFirst(entries) {
+  return [...entries].sort((a, b) => Number(b.pinned) - Number(a.pinned));
+}
+
 function countChatStats(messages) {
   if (!Array.isArray(messages)) {
     return { messages: 0, user: 0, assistant: 0, roughTokens: 0 };
@@ -288,8 +352,7 @@ function listCharacters() {
   if (Array.isArray(characters)) {
     return characters.map((item) => item?.name ?? item?.avatar_url ?? t('sourceCharacter'));
   }
-  return Object.values(characters).map((item) => item?.name ?? t('sourceCharacter'));
-}
+  return Object.values(characters).map((item) => item?.name ?? t('sourceCharacter'));}
 
 function listWorldInfo() {
   const context = getContext();
@@ -337,6 +400,7 @@ function renderMemory() {
     state.memories.unshift(createMemoryEntry({ text, tag: tagInput.value, source: sourceSelect.value }));
     persist();
     renderMemory();
+    document.querySelector('#st-toolbox-body textarea')?.focus();
   });
 
   row.append(tagInput, sourceSelect);
@@ -371,8 +435,9 @@ function renderMemoryList(query) {
     list.append(el('div', 'st-toolbox-empty', t('emptyMemory')));
     return;
   }
+  const sorted = sortPinnedFirst(entries);
 
-  for (const entry of entries) {
+  for (const entry of sorted) {
     const card = el('article', 'st-toolbox-card-row');
     const main = el('div', 'st-toolbox-card-main');
     const text = el('div', 'st-toolbox-card-text', entry.text);
@@ -386,12 +451,14 @@ function renderMemoryList(query) {
       persist();
       renderMemoryList(query);
     });
+    pinButton.setAttribute('aria-label', t('pinned'));
     const deleteButton = button(t('delete'), 'st-toolbox-icon-button st-toolbox-danger-text', () => {
       if (state.settings.confirmDestructive && !window.confirm(t('confirmMemoryDelete'))) return;
       state.memories = state.memories.filter((item) => item.id !== entry.id);
       persist();
       renderMemoryList(query);
     });
+    deleteButton.setAttribute('aria-label', t('delete'));
     actions.append(pinButton, deleteButton);
     card.append(main, actions);
     list.append(card);
@@ -436,6 +503,28 @@ function nameList(title, names) {
   return wrap;
 }
 
+function buildChatStats() {
+  const stats = countChatStats(getMessages());
+  const wrap = el('div', 'st-toolbox-stats');
+  wrap.dataset.statsWrap = 'true';
+  wrap.append(
+    statCard(t('messageCount'), stats.messages),
+    statCard(t('userCount'), stats.user),
+    statCard(t('assistantCount'), stats.assistant),
+    statCard(t('roughTokens'), stats.roughTokens),
+  );
+  return wrap;
+}
+
+function refreshChatStats() {
+  const body = document.getElementById('st-toolbox-body');
+  if (!body) return;
+  const existing = body.querySelector('[data-stats-wrap]');
+  const next = buildChatStats();
+  if (existing) existing.replaceWith(next);
+  else body.append(next);
+}
+
 function renderTools() {
   const body = document.getElementById('st-toolbox-body');
   body.replaceChildren();
@@ -457,6 +546,7 @@ function renderTools() {
     state.quickReplies.unshift({ id: uid(), label, snippet, createdAt: Date.now() });
     persist();
     renderTools();
+    document.querySelector('#st-toolbox-body input')?.focus();
   });
 
   form.append(labelInput, snippetInput, addButton);
@@ -472,33 +562,31 @@ function renderTools() {
       main.append(el('div', 'st-toolbox-card-meta', reply.snippet));
       const actions = el('div', 'st-toolbox-card-actions');
       const useButton = button('↩', 'st-toolbox-icon-button', () => insertQuickReply(reply));
+      useButton.setAttribute('aria-label', t('replyLabel'));
       const deleteButton = button(t('delete'), 'st-toolbox-icon-button st-toolbox-danger-text', () => {
         state.quickReplies = state.quickReplies.filter((item) => item.id !== reply.id);
         persist();
         renderTools();
       });
+      deleteButton.setAttribute('aria-label', t('delete'));
       actions.append(useButton, deleteButton);
       card.append(main, actions);
       replies.append(card);
     }
   }
 
-  const stats = countChatStats(getMessages());
-  const statsWrap = el('div', 'st-toolbox-stats');
-  statsWrap.append(
-    statCard(t('messageCount'), stats.messages),
-    statCard(t('userCount'), stats.user),
-    statCard(t('assistantCount'), stats.assistant),
-    statCard(t('roughTokens'), stats.roughTokens),
-  );
+  const statsHeading = el('h3', 'st-toolbox-section-title', t('chatStats'));
+  const statsWrap = buildChatStats();
 
-  body.append(intro, form, replies, statsWrap);
+  body.append(intro, form, replies, statsHeading, statsWrap);
 }
 
 function insertQuickReply(reply) {
   const input = document.querySelector('#send_textarea') ?? document.querySelector('#chat-textarea') ?? document.querySelector('#chat-input');
   if (input) {
     input.value = reply.snippet;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new Event('change', { bubbles: true }));
     input.focus();
     return;
   }
@@ -531,6 +619,7 @@ function buildPanel() {
   titleWrap.append(el('strong', '', EXTENSION_NAME), el('span', 'st-toolbox-subtitle', t('subtitle')));
   const closeButton = button('×', 'st-toolbox-close');
   closeButton.title = t('close');
+  closeButton.setAttribute('aria-label', t('close'));
   closeButton.addEventListener('click', closePanel);
   header.append(titleWrap, closeButton);
 
@@ -561,11 +650,29 @@ function buildPanel() {
     persist();
   }));
 
+  const languageRow = el('label', 'st-toolbox-setting');
+  const languageSelect = document.createElement('select');
+  languageSelect.className = 'st-toolbox-input';
+  for (const value of LANGUAGE_OPTIONS) {
+    const option = el('option', '', value === 'auto' ? t('auto') : value);
+    option.value = value;
+    if (state.settings.language === value) option.selected = true;
+    languageSelect.append(option);
+  }
+  languageSelect.addEventListener('change', () => {
+    state.settings.language = languageSelect.value;
+    persist();
+    renderActiveTab();
+    debugLog('language changed', state.settings.language);
+  });
+  languageRow.append(el('span', '', t('language')), languageSelect);
+  footer.append(languageRow);
+
   const widthRow = el('label', 'st-toolbox-setting st-toolbox-width');
   const widthInput = document.createElement('input');
   widthInput.type = 'range';
-  widthInput.min = 300;
-  widthInput.max = 480;
+  widthInput.min = PANEL_WIDTH_MIN;
+  widthInput.max = PANEL_WIDTH_MAX;
   widthInput.step = 10;
   widthInput.value = state.settings.panelWidth;
   widthInput.addEventListener('input', () => {
@@ -654,21 +761,44 @@ function exportJson(filename, rows) {
   document.body.append(anchor);
   anchor.click();
   anchor.remove();
-  URL.revokeObjectURL(url);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 function registerEvents() {
   const context = getContext();
   if (!context?.eventSource || !context?.event_types) return;
-  if (typeof context.eventSource.on === 'function' && context.event_types.MESSAGE_RECEIVED) {
-    context.eventSource.on(context.event_types.MESSAGE_RECEIVED, () => {
-      debugLog('message received, refreshing tools');
-      if (activeTabId === 'tools') renderTools();
-    });
-  }
+  const { eventSource, event_types } = context;
+  if (typeof eventSource.on !== 'function') return;
+
+  const subscribe = (typeKey, handler) => {
+    if (event_types[typeKey]) {
+      eventSource.on(event_types[typeKey], handler);
+    }
+  };
+
+  subscribe('MESSAGE_RECEIVED', () => {
+    debugLog('message received, refreshing tools');
+    if (activeTabId === 'tools') refreshChatStats();
+  });
+  subscribe('MESSAGE_SENT', () => {
+    debugLog('message sent, refreshing tools');
+    if (activeTabId === 'tools') refreshChatStats();
+  });
+  subscribe('CHAT_CHANGED', () => {
+    debugLog('chat changed, refreshing active panel');
+    renderActiveTab();
+  });
+  subscribe('WORLDINFO_UPDATED', () => {
+    debugLog('world info updated');
+    if (activeTabId === 'library') renderLibrary();
+  });
 }
 
 function init() {
+  if (document.getElementById('st-toolbox-drawer')) {
+    debugLog('panel already initialized, skipping duplicate bootstrap');
+    return;
+  }
   loadState();
   ensurePanel();
   registerEvents();
@@ -695,6 +825,13 @@ window.ToolboxExtension = {
     filterEntries,
     countChatStats,
     mergeSettings,
+    normalizeSettings,
+    normalizeMemoryEntry,
+    normalizeQuickReply,
+    clampPanelWidth,
+    sortPinnedFirst,
+    LANGUAGE_OPTIONS,
     getState: () => cloneState(state),
   },
 };
+})();

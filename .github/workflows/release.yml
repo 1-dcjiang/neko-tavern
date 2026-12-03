@@ -24,16 +24,23 @@ jobs:
       - name: Run tests
         run: npm test
 
+      - name: Resolve version
+        id: version
+        run: |
+          VERSION=$(tr -d '[:space:]' < VERSION.txt)
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
       - name: Package extension
         run: |
           mkdir -p dist
-          zip -r dist/sillytavern-toolbox.zip . \
+          ZIP="dist/sillytavern-toolbox-${{ steps.version.outputs.version }}.zip"
+          zip -r "$ZIP" . \
             -x '.git/*' '.github/*' '.vscode/*' 'tests/*' 'node_modules/*' 'dist/*' '*.log'
-          sha256sum dist/sillytavern-toolbox.zip > dist/sillytavern-toolbox.zip.sha256
+          sha256sum "$ZIP" > "$ZIP.sha256"
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            dist/sillytavern-toolbox.zip
-            dist/sillytavern-toolbox.zip.sha256
+            dist/*.zip
+            dist/*.sha256
