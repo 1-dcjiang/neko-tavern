@@ -2,44 +2,23 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 风格，版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
-## [0.1.1] - 2026-12-03
-
-### Fixed
-
-- 世界书读取改用 `context.getWorldInfoNames()`，不再读取不存在的 `worldInfo` 字段；条目名称回落兼容 `comment` / `key`（数组 join）。
-- 快捷回复改为在输入框光标处插入，不再覆盖已有草稿；删除不存在的 `sendChatMessage` 兜底与臆测选择器。
-- 面板重绘前捕获、重绘后还原表单草稿；Esc 仅在抽屉打开时响应。
-- 切换语言后重建整个面板，刷新标题、标签、设置区全部文案；下拉项显示本地化语言名称。
-- 角色列表文案改为「角色库」，移除不存在的 `avatar_url` 回退字段。
-- 说明段落与空态文案分离：空态提示只进入空列表分支。
-- 聊天统计单独计数 `is_system` 系统消息；新增订阅 `MESSAGE_DELETED` / `MESSAGE_EDITED` / `MESSAGE_SWIPED` 刷新统计。
-- 关闭态抽屉加 `inert` 与 `visibility:hidden`，补 `tabpanel` 角色与 `aria-controls`。
-- 快捷回复删除接入删除前确认；置顶按钮 `aria-label` 按状态动态设置。
-- 持久化加载按 id 去重，避免脏数据重复 id 导致误删多条。
-- 记忆 500 条、快捷回复 200 条上限，超限拒绝新增。
-
-### Changed
-
-- Token 本地估算改为 CJK 字符计 1、其余字符 / 4，降低中文低估偏差。
-- 导出 JSON 同时包含记忆与快捷回复。
-- `release.yml`：tag 触发时校验与 `VERSION.txt` 一致；sha256 校验文件只写文件名。
-- 冒烟测试覆盖 `loadState` 归一去重、事件订阅与内置字典 / 外置 JSON 双向键一致性。
-
-## [0.1.0] - 2026-12-03
+## [0.2.0] - 2026-12-03
 
 ### Added
 
-- ST 扩展清单 `manifest.json`，声明原生 JS / CSS 入口。
-- 右侧浮动按钮与可开合抽屉面板，支持 Escape 关闭。
-- 记忆面板：添加、关键词过滤、固定 / 取消固定、单条删除、清空全部、JSON 导出。
-- 角色 / 世界书面板：防御式读取角色与世界书条目，展示数量与前 20 个名称。
-- 聊天辅助面板：快捷回复添加 / 删除 / 填回输入框，对话消息统计与粗略 Token 估算。
-- 设置项：紧凑模式、调试日志、破坏性操作确认、面板宽度、语言自动 / 手动。
-- 本地持久化到 `extensionSettings.SillyTavernToolbox`。
-- 内置 zh-CN / en 国际化字典，外置 `i18n/` JSON 参照文件。
-- `VERSION.txt` 版本单一事实源，契约测试强制 manifest / package 版本一致。
-- 持久化数据加载时做归一化与有效性过滤：设置类型/范围校验、记忆与快捷回复字段清洗、非法条目丢弃。
-- 订阅 `MESSAGE_SENT` / `CHAT_CHANGED` / `WORLDINFO_UPDATED` 事件刷新面板与统计。
-- 静态契约测试 `tests/contract.mjs` 与 VM 沙箱冒烟测试 `tests/smoke.mjs`，覆盖归一化、排序、设置钳制等纯逻辑。
-- GitHub Actions：`verify.yml` 跑语法检查、契约与冒烟；`release.yml` 打 tag 后打包版本化 ZIP + sha256 并创建 Release。
-- 使用指南、设计说明、示例配置、自检对照、未完成事项清单与 AGPL-3.0 许可证。
+- 转型为 N.E.K.O 原生 Python 插件（`neko_tavern`）：`plugin.toml` 清单、`@plugin_entry` 入口、`@ui.context` 面板上下文与 `@ui.action` 面板动作。
+- 角色卡模型：描述 / 性格 / 场景 / 开场白 / 示例对话 / 附加系统提示 / 标签 / 备选开场白 / 世界书条目；字段定界、标签白名单、长度与数量上限。
+- 会话档案：按角色卡保存好感度（-100 ~ 100）、摘要、备注（标签 / 置顶）。
+- 人设装配：描述 → 性格 → 场景 → 常驻世界书条目 →（可选）示例对话；返回人设文本、系统提示、世界书条目与开场白。
+- 快捷话术：绑定角色卡或全局，可增删。
+- SillyTavern 卡组导入：V1 扁平卡、V2/V3 `data` 包裹卡、PNG `chara` 内嵌卡；世界书 dict / list 条目兼容；不兼容字段进入 `meta.skipped_fields`。
+- Hosted-TSX 面板：角色卡 / 会话档案 / 话术 / 设置四标签页。
+- 配置项：总开关、破坏性操作确认、是否纳入常驻世界书 / 示例对话、卡片 / 备注 / 话术数量上限。
+- 纯标准库持久化（`self.store` 单一 `state` 键），设置读 `self.config`、写回 `self.config.update`。
+- 测试：模型纯逻辑、仓库 CRUD / 上限 / 解绑、卡组导入、插件层链路与面板动作；假 SDK 注入，无第三方运行时依赖。
+- 内置 zh-CN / en 国际化字典；`ruff` 与 `pytest` 配置；GitHub Actions 校验工作流。
+
+### 说明
+
+- 本仓库早期曾按 SillyTavern 浏览器扩展形态发布过 v0.1.0 / v0.1.1（旧 JS/CSS 产物）；本次起以 N.E.K.O 插件契约为准，旧 ST 扩展代码已移除。
+- 本插件首个对外版本取 **0.2.0**，以避开远端已占用的旧 ST v0.1.0 / v0.1.1 标签；与早期 ST 扩展无版本继承关系。

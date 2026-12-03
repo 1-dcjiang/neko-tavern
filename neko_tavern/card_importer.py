@@ -1,0 +1,167 @@
+"""SillyTavern 角色卡导入：解析 V1 扁平 JSON、V2/V3 data 包裹 JSON、PNG 内嵌卡。
+
+仅做字段映射与定界；不做提示词注入。不兼容字段记录到 meta.skipped，不报错。
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import struct
+from typing import Any
+
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+
+# V2/V3 已知字段；其余进 skipped 清单便于审计
+_V2_FIELDS = {
+    "name", "description", "personality", "scenario", "first_mes", "mes_example",
+    "creator_notes", "system_prompt", "post_history_instructions",
+    "alternate_greetings", "character_book", "tags", "creator",
+    "character_version", "extensions",
+}
+
+
+class CardImportError(Exception):
+    """角色卡无法解析或结构不被识别。"""
+
+
+def _parse_png_text_chunks(data: bytes) -> dict[str, bytes]:
+    chunks: dict[str, bytes] = {}
+    if not data.startswith(PNG_SIGNATURE):
+        return chunks
+    pos = 8
+    size = len(data)
+    while pos + 12 <= size:
+        length = struct.unpack(">I", data[pos:pos + 4])[0]
+        ctype = data[pos + 4:pos + 8].decode("latin1")
+        body = data[pos + 8:pos + 8 + length]
+        if ctype == "tEXt":
+            key, _, text = body.partition(b"\x00")
+            chunks[key.decode("latin1")] = text
+        pos += 12 + length
+        if ctype == "IEND":
+            break
+    return chunks
+
+
+def _decode_chara(raw: bytes) -> dict[str, Any]:
+    text = raw.decode("utf-8", errors="replace").strip()
+    candidates = [raw]
+    try:
+        candidates.append(base64.b64decode(text, validate=True))
+    except Exception:
+        pass
+    candidates.append(text.encode("utf-8"))
+    for candidate in candidates:
+        try:
+            loaded = json.loads(candidate.decode("utf-8"))
+            if isinstance(loaded, dict):
+                return loaded
+        except Exception:
+            continue
+    raise CardImportError("内嵌角色卡不是合法 JSON")
+
+
+def _decode_worldbook(book: Any) -> tuple[list[dict[str, Any]], int]:
+    if not isinstance(book, dict):
+        return [], 0
+    entries = book.get("entries")
+    worldbook: list[dict[str, Any]] = []
+    if isinstance(entries, dict):
+        iterator = entries.values()
+    elif isinstance(entries, list):
+        iterator = entries
+    else:
+        return [], 0
+    for entry in iterator:
+        if not isinstance(entry, dict):
+            continue
+        keys = entry.get("keys") or entry.get("key") or []
+        worldbook.append({
+            "keys": keys,
+            "content": entry.get("content", ""),
+            "comment": entry.get("comment", ""),
+            "constant": bool(entry.get("constant") or entry.get("constant_for", False)),
+            "order": entry.get("order") or entry.get("insertion_order") or 0,
+        })
+    return worldbook, len(entries) if entries is not None else 0
+
+
+def _map_card(raw: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    spec = str(raw.get("spec") or raw.get("spec_version") or "chara_card_v1")
+    data = raw.get("data") if isinstance(raw.get("data"), dict) else raw
+
+    if not isinstance(data, dict):
+        raise CardImportError("角色卡 data 段不是对象")
+
+    worldbook, book_count = _decode_worldbook(data.get("character_book"))
+
+    card_fields: dict[str, Any] = {
+        "name": data.get("name", ""),
+        "description": data.get("description", ""),
+        "personality": data.get("personality", ""),
+        "scenario": data.get("scenario", ""),
+        "first_mes": data.get("first_mes", ""),
+        "mes_example": data.get("mes_example", ""),
+        "system_prompt": data.get("system_prompt", ""),
+        "post_history_instructions": data.get("post_history_instructions", ""),
+        "greetings": data.get("alternate_greetings") or [],
+        "tags": data.get("tags") or [],
+        "creator": data.get("creator", ""),
+        "character_version": data.get("character_version", ""),
+        "worldbook": worldbook,
+    }
+
+    known = _V2_FIELDS
+    skipped = sorted(k for k in data.keys() if k not in known and k not in {
+        "name", "description", "personality", "scenario", "first_mes", "mes_example",
+    })
+    warnings: list[str] = []
+    if not str(card_fields["name"] or "").strip():
+        warnings.append("角色名为空，导入后需在面板补填")
+    if book_count and not worldbook:
+        warnings.append("世界书条目结构无法识别，已跳过")
+
+    meta = {
+        "spec": spec,
+        "source": "st_import",
+        "worldbook_entries": len(worldbook),
+        "skipped_fields": skipped,
+        "warnings": warnings,
+    }
+    return card_fields, meta
+
+
+def parse_st_card(source: str | bytes | dict[str, Any]) -> dict[str, Any]:
+    """解析 ST 角色卡，返回 {"card": 字段字典, "meta": 导入元信息}。"""
+    if isinstance(source, dict):
+        raw = source
+    elif isinstance(source, (bytes, bytearray)):
+        data = bytes(source)
+        if data.startswith(PNG_SIGNATURE):
+            chunks = _parse_png_text_chunks(data)
+            raw_bytes = chunks.get("chara") or chunks.get("chara_char")
+            if raw_bytes is None:
+                raise CardImportError("PNG 中未找到 chara 角色卡数据")
+            raw = _decode_chara(raw_bytes)
+        else:
+            try:
+                raw = json.loads(data.decode("utf-8"))
+            except Exception as exc:
+                raise CardImportError(f"文件既不是 PNG 也不是合法 JSON：{exc}") from exc
+    elif isinstance(source, str):
+        text = source.strip()
+        if not text:
+            raise CardImportError("角色卡内容为空")
+        try:
+            raw = json.loads(text)
+        except Exception as exc:
+            raise CardImportError(f"角色卡不是合法 JSON：{exc}") from exc
+    else:
+        raise CardImportError("不支持的角色卡来源类型")
+
+    if not isinstance(raw, dict):
+        raise CardImportError("角色卡根节点不是对象")
+
+    card_fields, meta = _map_card(raw)
+    return {"card": card_fields, "meta": meta}

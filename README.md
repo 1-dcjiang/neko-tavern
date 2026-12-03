@@ -1,108 +1,80 @@
-# Toolbox — SillyTavern 多标签扩展
+# 酒馆伙伴 · neko_tavern
 
-一个原生 JavaScript + CSS 的 SillyTavern 侧边工具箱扩展，无构建步骤、无运行时第三方依赖。第一版打通记忆、角色 / 世界书概览、聊天辅助三个面板，以及本地持久化、设置项、国际化与工程化校验。
+N.E.K.O 原生 Python 插件：在 N.E.K.O 里管理酒馆风格的**角色卡**与会话档案。第一版覆盖角色卡维护、当前角色人设装配、按角色的好感度 / 备注 / 摘要、快捷话术，以及 SillyTavern V1/V2/V3 角色卡（JSON / PNG）导入。
+
+> 边界：对话仍走 N.E.K.O 宿主模型通道；本插件不另起模型后端、不独立聊天，也不改写宿主本体人格。插件只负责角色卡持久化、档案管理与人设装配。
 
 ## 功能
 
-- **记忆**：本地记录偏好 / 事实 / 约定，支持标签、来源、关键词过滤、固定、删除、清空与 JSON 导出。
-- **角色 / 世界书**：概览已加载的角色库与世界书名称，展示数量与前 20 个名称。
-- **聊天辅助**：快捷回复（在光标处填回输入框）、消息总数 / 用户消息 / 角色消息 / 粗略 Token 估算。
-- **设置**：紧凑模式、调试日志、破坏性操作确认、面板宽度、语言自动 / 手动。
-- **持久化**：状态保存在 `extensionSettings.SillyTavernToolbox`，刷新后保留。
-- **国际化**：内置中文（zh-CN）与英文（en）。
-
-## 安装
-
-### 从仓库安装
-
-1. SillyTavern → **Extensions** → **Install extension**。
-2. 粘贴：`https://github.com/1-dcjiang/sillytavern-toolbox`
-3. 重启 SillyTavern 并在扩展列表启用 **Toolbox**。
-
-### 本地复制
-
-将本目录复制到：
-
-```text
-public/scripts/extensions/third-party/sillytavern-toolbox/
-```
-
-重启 SillyTavern 并启用扩展。
+- **角色卡**：描述 / 性格 / 场景 / 开场白 / 示例对话 / 附加系统提示 / 标签 / 备选开场白 / 世界书条目。
+- **会话档案**：按角色卡保存好感度（-100 ~ 100）、摘要、备注（可打标签、可置顶）。
+- **人设装配**：按「描述 → 性格 → 场景 → 常驻世界书条目 →（可选）示例对话」拼成人设文本，供模型采用角色口吻。
+- **快捷话术**：可挂到指定角色卡，也可作为全局话术。
+- **导入酒馆卡**：支持 SillyTavern V1 扁平卡、V2/V3 `data` 包裹卡（含内嵌世界书），JSON 文本或 PNG `chara` 内嵌卡；不兼容字段记入 `meta.skipped_fields`，不报错。
+- **面板**：角色卡 / 会话档案 / 话术 / 设置四个标签页。
+- **持久化**：角色卡、档案、话术与设置存于插件私有 `store`，刷新后保留。
+- **国际化**：内置 zh-CN / en。
 
 ## 目录结构
 
 ```text
 sillytavern-toolbox/
-├── .github/workflows/
-│   ├── verify.yml                 # CI：语法检查、静态契约、冒烟测试
-│   └── release.yml                 # 打 tag 后打包 ZIP + sha256 并创建 Release
-├── .vscode/
-│   ├── settings.json
-│   └── tasks.json
-├── docs/
-│   ├── guide.md                    # 使用指南
-│   └── design.md                   # 设计说明
-├── i18n/
-│   ├── en.json
-│   └── zh-CN.json
+├── neko_tavern/                    # 插件包（打包后对应 payload/plugins/neko_tavern/）
+│   ├── __init__.py                 # NekoTavernPlugin：生命周期、AI 入口、UI 动作
+│   ├── tavern_model.py             # 领域模型与纯逻辑（定界 / 人设装配 / 搜索）
+│   ├── tavern_store.py              # 纯 dict CRUD 仓库层
+│   ├── card_importer.py            # ST V1/V2/V3 JSON / PNG 解析映射
+│   ├── plugin.toml                 # 插件清单
+│   ├── config.example.toml         # 首次启动配置示例
+│   ├── i18n/
+│   │   ├── zh-CN.json
+│   │   └── en.json
+│   ├── ui/
+│   │   └── panel.tsx               # Hosted-TSX 面板
+│   └── docs/
+│       ├── guide.md                 # 使用指南（面板指南入口）
+│       └── design.md                # 设计说明
 ├── tests/
-│   ├── contract.mjs                # 版本 / manifest / 必需文件 / 安全写法 / i18n / CSS 静态契约
-│   └── smoke.mjs                   # VM 沙箱纯逻辑冒烟测试
-├── .gitignore
-├── CHANGELOG.md
-├── PLAN.md
-├── REVIEW_FIXES.md                 # 自检问题与处理对照
-├── UNVERIFIED.md                   # 未完成事项与阻塞说明（待审）
-├── VERSION.txt                     # 版本单一事实源
-├── config.example.json              # 状态与设置示例
-├── LICENSE                         # AGPL-3.0
-├── manifest.json                   # ST 扩展清单
-├── index.js                        # 面板、状态、设置、对外接口
-├── package.json                    # 测试脚本（无运行时依赖）
-└── style.css                       # 抽屉、卡片、统计块、响应式与主题样式
+│   ├── conftest.py                 # 假 SDK 注入与包名注册
+│   ├── test_model.py                # 领域模型纯逻辑
+│   ├── test_store.py                # 仓库层 CRUD / 上限 / 解绑
+│   ├── test_importer.py             # ST 卡组导入（JSON / PNG）
+│   └── test_smoke.py                # 插件层链路与面板动作
+├── pyproject.toml                  # pytest 配置（无第三方运行时依赖）
+├── ruff.toml
+├── .github/workflows/
+│   ├── verify.yml                   # CI：ruff + pytest + 清单 / i18n 一致性
+│   └── release.yml                  # 打 tag 后测试并创建 Release
+└── LICENSE                          # AGPL-3.0
 ```
 
 ## 开发与校验
 
+仅依赖 Python 标准库；测试用 `pytest`，静态检查用 `ruff`。
+
 ```powershell
-npm run check      # node --check index.js 语法检查
-npm run contract   # 静态契约测试
-npm run smoke      # VM 沙箱冒烟测试
-npm test           # 契约 + 冒烟
+python -m pytest -q
+python -m ruff check .
 ```
 
-## 对外调试接口
+## 打包与安装
 
-浏览器控制台：
-
-```js
-ToolboxExtension.open();          // 打开面板
-ToolboxExtension.close();         // 关闭面板
-ToolboxExtension.toggle();        // 切换面板
-ToolboxExtension.getSettings();   // 读取设置副本
-```
+- 源码目录名、插件 `id`、`entry` 包名均为 `neko_tavern`。
+- 交付 `.neko-plugin` 走官方工具链：`neko-plugin build neko_tavern --out neko_tavern.neko-plugin`（在装有 N.E.K.O SDK / CLI 的环境执行），再在 N.E.K.O 中导入。
+- 开发期可按宿主的「源码目录 / 开发者模式」加载 `neko_tavern/` 目录，改完在插件详情页 Reload。
 
 ## 文档
 
-- [使用指南](./docs/guide.md)
-- [设计说明](./docs/design.md)
+- [使用指南](./neko_tavern/docs/guide.md)
+- [设计说明](./neko_tavern/docs/design.md)
 - [变更记录](./CHANGELOG.md)
 - [路线图](./PLAN.md)
-- [自检对照](./REVIEW_FIXES.md)
 - [未完成事项](./UNVERIFIED.md)
-- [市场收录说明](./docs/marketplace-submission.md)
 
 ## 验证状态
 
-- ✅ 本机与 CI 已通过：语法检查、静态契约、纯逻辑冒烟测试。
-- ❌ 真实 SillyTavern 宿主端到端加载与交互尚未验证，详见 [UNVERIFIED.md](./UNVERIFIED.md)。
-
-## 设计边界
-
-- 不引入 React / Vue / Webpack 等构建框架。
-- 面板只读取 ST 暴露的上下文与扩展设置；宿主字段按防御式探测，取不到时显示占位提示。
-- 所有外部文本通过 `textContent` 写入，不使用 `innerHTML`。
-- Token 数为字符数 / 4 的粗略估算，不代表模型分词器结果。
+- ✅ 本机与 CI：`ruff check`、`pytest`（纯逻辑 / 仓库 / 导入 / 插件链路）通过。
+- ⚠️ 真实 N.E.K.O 宿主端到端加载、面板交互、入口触发尚未在真机验证，详见 [UNVERIFIED.md](./UNVERIFIED.md)。
 
 ## License
 

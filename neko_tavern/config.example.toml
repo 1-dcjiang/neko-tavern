@@ -1,0 +1,19 @@
+# 首次启动时由 N.E.K.O 复制到用户数据目录的运行时配置
+# 结构必须与源码 plugin.toml 的 [settings] 保持一致
+
+[settings]
+enabled = true
+
+# 删除角色卡 / 备注 / 话术前需要二次确认
+confirm_destructive = true
+
+# 装配人设时是否纳入常驻世界书条目
+include_worldbook_in_persona = true
+
+# 装配人设时是否纳入示例对话（默认关闭，避免示例挤占上下文）
+include_example_in_persona = false
+
+# 各类条目数量上限
+max_cards = 200
+max_notes_per_card = 500
+max_snippets = 300

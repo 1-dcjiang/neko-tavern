@@ -1,0 +1,58 @@
+[plugin]
+id = "neko_tavern"
+name = "酒馆伙伴"
+description = "在 N.E.K.O 里管理酒馆风格的角色卡与会话档案：角色描述/性格/场景/开场白/示例对话/世界书条目/快捷话术，按角色存好感度、备注与摘要；可导入 SillyTavern V1/V2/V3 角色卡（JSON/PNG）。对话仍走 N.E.K.O 宿主通道，插件负责角色卡持久化与人设装配，不另起模型后端、不改写宿主本体人格。"
+short_description = "角色卡 + 会话档案管理：建卡/导入酒馆卡/世界书条目/话术片段，按角色存好感与备注，装配当前角色人设。"
+keywords = [
+    "酒馆", "角色卡", "角色", "角色扮演", "人设", "世界书", "词条", "快捷回复", "话术",
+    "开场白", "好感度", "档案", "备注", "st", "tavern", "character", "character card",
+    "roleplay", "persona", "lorebook", "world info", "quick reply", "greeting",
+]
+version = "0.2.0"
+type = "plugin"
+entry = "plugin.plugins.neko_tavern:NekoTavernPlugin"
+
+[plugin.author]
+name = "1-dcjiang"
+
+[plugin.sdk]
+recommended = ">=0.1.0,<0.2.0"
+supported = ">=0.1.0,<0.3.0"
+
+[plugin_runtime]
+enabled = true
+auto_start = true
+timeout = 10
+
+[plugin.store]
+enabled = true
+
+[plugin.i18n]
+default_locale = "zh-CN"
+locales_dir = "i18n"
+
+[plugin.ui]
+enabled = true
+
+[[plugin.ui.panel]]
+id = "dashboard"
+title = "酒馆伙伴"
+entry = "ui/panel.tsx"
+mode = "hosted-tsx"
+context = "dashboard"
+permissions = ["state:read", "action:call", "config:read"]
+
+[[plugin.ui.guide]]
+id = "guide"
+title = "使用指南"
+entry = "docs/guide.md"
+permissions = ["state:read"]
+
+[settings]
+enabled = true
+confirm_destructive = true
+include_worldbook_in_persona = true
+include_example_in_persona = false
+max_cards = 200
+max_notes_per_card = 500
+max_snippets = 300

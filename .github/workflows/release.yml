@@ -16,31 +16,35 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - name: Setup Python
+        uses: actions/setup-python@v5
         with:
-          node-version: '22'
+          python-version: '3.11'
+          cache: pip
 
-      - name: Run tests
-        run: npm test
+      - name: Install tooling
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install ruff pytest
+
+      - name: Lint and tests
+        run: |
+          ruff check .
+          python scripts/check_consistency.py
+          pytest -q
 
       - name: Resolve version
         id: version
         run: |
-          VERSION=$(tr -d '[:space:]' < VERSION.txt)
+          VERSION=$(python -c "import tomllib; print(tomllib.load(open('neko_tavern/plugin.toml','rb'))['plugin']['version'])")
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           if [ "${GITHUB_REF_TYPE:-}" = "tag" ] && [ "${GITHUB_REF_NAME}" != "v${VERSION}" ]; then
-            echo "Tag '${GITHUB_REF_NAME}' does not match VERSION.txt '${VERSION}'"
+            echo "Tag '${GITHUB_REF_NAME}' does not match plugin.toml version '${VERSION}'"
             exit 1
           fi
 
-      - name: Package extension
-        run: |
-          mkdir -p dist
-          ZIP="dist/sillytavern-toolbox-${{ steps.version.outputs.version }}.zip"
-          zip -r "$ZIP" . \
-            -x '.git/*' '.github/*' '.vscode/*' 'tests/*' 'node_modules/*' 'dist/*' '*.log'
-          (cd dist && sha256sum "$(basename "$ZIP")") > "$ZIP.sha256"
+      - name: Package source archive
+        run: python scripts/package_source.py "${{ steps.version.outputs.version }}"
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2

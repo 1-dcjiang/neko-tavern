@@ -1,0 +1,120 @@
+"""领域模型纯逻辑测试：定界、标签白名单、人设装配、搜索。"""
+
+from __future__ import annotations
+
+from neko_tavern import tavern_model as model
+
+
+def test_sanitize_text_truncates_and_strips_control_chars() -> None:
+    raw = "  hello\x00world\n\tline2  "
+    assert model.sanitize_text(raw, 100) == "hello world\nline2"
+    assert model.sanitize_text("x" * 100, 10) == "x" * 10
+
+
+def test_sanitize_text_collapses_whitespace_without_newlines() -> None:
+    assert model.sanitize_text("a   b\n c", 100, keep_newlines=False) == "a b c"
+
+
+def test_normalize_tags_splits_dedupes_and_whitelists() -> None:
+    tags = model.normalize_tags(["猫娘", "猫娘", "bad tag!", "饮品", "，饮品", "a-b", "c_d"])
+    assert tags == ["猫娘", "饮品", "a-b", "c_d"]
+
+
+def test_normalize_tags_accepts_string_input() -> None:
+    assert model.normalize_tags("猫娘, 饮品；科技") == ["猫娘", "饮品", "科技"]
+
+
+def test_clamp_affection_bounds_and_invalid() -> None:
+    assert model.clamp_affection(150) == 100
+    assert model.clamp_affection(-200) == -100
+    assert model.clamp_affection(42) == 42
+    assert model.clamp_affection("abc") == 0
+
+
+def test_make_card_maps_known_fields_and_ignores_unknown() -> None:
+    card = model.make_card({
+        "name": "露娜",
+        "description": "月之少女",
+        "personality": "温柔",
+        "scenario": "学院",
+        "first_mes": "晚上好",
+        "mes_example": "{{user}}: 你好\n{{char}}: 你好",
+        "system_prompt": "保持角色",
+        "tags": ["猫", "夜"],
+        "greetings": ["开场一", "  ", "开场二"],
+        "worldbook": [{"keys": ["月亮"], "content": "月亮代表夜晚", "constant": True}],
+        "unknown_field": "应被忽略",
+    })
+    assert card["name"] == "露娜"
+    assert card["description"] == "月之少女"
+    assert card["tags"] == ["猫", "夜"]
+    assert card["greetings"] == ["开场一", "开场二"]
+    assert len(card["worldbook"]) == 1
+    assert card["worldbook"][0]["keys"] == ["月亮"]
+    assert card["source"] == "local"
+    assert "unknown_field" not in card
+    assert card["session"]["affection"] == 0
+
+
+def test_update_card_fields_reports_applied_keys() -> None:
+    card = model.make_card({"name": "旧名", "description": "旧描述"})
+    applied = model.update_card_fields(card, {
+        "name": "新名",
+        "personality": "冷静",
+        "tags": ["新标签"],
+        "unknown": "x",
+    })
+    assert applied == ["name", "personality", "tags"]
+    assert card["name"] == "新名"
+    assert card["personality"] == "冷静"
+    assert card["tags"] == ["新标签"]
+
+
+def test_brief_card_counts_notes_and_worldbook() -> None:
+    card = model.make_card({"name": "露娜"})
+    card["session"]["notes"] = [{"id": "n1"}, {"id": "n2"}]
+    card["worldbook"] = [{"id": "w1"}, {"id": "w2"}, {"id": "w3"}]
+    brief = model.brief_card(card)
+    assert brief["note_count"] == 2
+    assert brief["worldbook_count"] == 3
+    assert brief["has_greeting"] is False
+
+
+def test_search_cards_requires_all_query_tokens() -> None:
+    cards = [
+        model.make_card({"name": "露娜", "tags": ["夜"], "description": "月之少女"}),
+        model.make_card({"name": "赛琳娜", "tags": ["昼"], "description": "阳光少女"}),
+    ]
+    assert [c["name"] for c in model.search_cards(cards, "月 少女")] == ["露娜"]
+    assert model.search_cards(cards, "") == cards
+
+
+def test_assemble_persona_includes_only_constant_worldbook_sorted() -> None:
+    card = model.make_card({"name": "露娜", "description": "描述", "personality": "性格", "scenario": "场景"})
+    card["worldbook"] = [
+        {"id": "w1", "keys": ["月"], "content": "夜之条目", "constant": True, "order": 5},
+        {"id": "w2", "keys": ["星"], "content": "触发条目", "constant": False, "order": 1},
+        {"id": "w3", "keys": ["日"], "content": "常驻条目", "constant": True, "order": 1},
+    ]
+    persona = model.assemble_persona(card, include_worldbook=True, include_example=False)
+    assert persona["name"] == "露娜"
+    assert "夜之条目" in persona["persona_text"]
+    assert "常驻条目" in persona["persona_text"]
+    assert "触发条目" not in persona["persona_text"]
+    # 常驻条目按 order 升序：order=1 在前
+    assert persona["persona_text"].index("常驻条目") < persona["persona_text"].index("夜之条目")
+
+
+def test_assemble_persona_optional_example_and_greeting_fallback() -> None:
+    card = model.make_card({"name": "露娜", "mes_example": "示例对话", "greetings": ["备选开场"]})
+    without_example = model.assemble_persona(card, include_example=False)
+    assert "示例对话" not in without_example["persona_text"]
+    with_example = model.assemble_persona(card, include_example=True)
+    assert "示例对话" in with_example["persona_text"]
+    assert without_example["greeting"] == "备选开场"
+
+
+def test_assemble_persona_empty_card() -> None:
+    persona = model.assemble_persona(None)
+    assert persona == {"name": "", "system_prompt": "", "persona_text": "",
+                       "worldbook_entries": [], "greeting": ""}

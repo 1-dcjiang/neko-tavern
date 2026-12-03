@@ -1,0 +1,13 @@
+[project]
+name = "neko_tavern"
+version = "0.2.0"
+description = "Character card and session archive manager plugin for N.E.K.O"
+license = { text = "AGPL-3.0" }
+requires-python = ">=3.11"
+dependencies = []
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# importlib 模式：插件装进 N.E.K.O 的 plugin/plugins/<id> 后包链变成 plugin.plugins.*，
+# conftest 里伪造的 plugin 包会挡住这条链路，避免市场 CI collect error。
+addopts = "-q --import-mode=importlib"

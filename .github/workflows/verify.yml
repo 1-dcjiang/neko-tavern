@@ -16,16 +16,22 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - name: Setup Python
+        uses: actions/setup-python@v5
         with:
-          node-version: '22'
+          python-version: '3.11'
+          cache: pip
 
-      - name: Syntax check
-        run: node --check index.js
+      - name: Install tooling
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install ruff pytest
 
-      - name: Static contract
-        run: node tests/contract.mjs
+      - name: Lint
+        run: ruff check .
 
-      - name: Smoke tests
-        run: node tests/smoke.mjs
+      - name: Consistency check
+        run: python scripts/check_consistency.py
+
+      - name: Tests
+        run: pytest -q
