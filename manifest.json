@@ -7,7 +7,7 @@
   "js": "index.js",
   "css": "style.css",
   "author": "1-dcjiang",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "auto_update": true,
   "homePage": "https://github.com/1-dcjiang/sillytavern-toolbox",
   "description": "A multi-tab SillyTavern extension with memory, character/World Info overview, and chat-assistant panels."

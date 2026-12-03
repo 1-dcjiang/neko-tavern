@@ -2,6 +2,29 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 风格，版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [0.1.1] - 2026-12-03
+
+### Fixed
+
+- 世界书读取改用 `context.getWorldInfoNames()`，不再读取不存在的 `worldInfo` 字段；条目名称回落兼容 `comment` / `key`（数组 join）。
+- 快捷回复改为在输入框光标处插入，不再覆盖已有草稿；删除不存在的 `sendChatMessage` 兜底与臆测选择器。
+- 面板重绘前捕获、重绘后还原表单草稿；Esc 仅在抽屉打开时响应。
+- 切换语言后重建整个面板，刷新标题、标签、设置区全部文案；下拉项显示本地化语言名称。
+- 角色列表文案改为「角色库」，移除不存在的 `avatar_url` 回退字段。
+- 说明段落与空态文案分离：空态提示只进入空列表分支。
+- 聊天统计单独计数 `is_system` 系统消息；新增订阅 `MESSAGE_DELETED` / `MESSAGE_EDITED` / `MESSAGE_SWIPED` 刷新统计。
+- 关闭态抽屉加 `inert` 与 `visibility:hidden`，补 `tabpanel` 角色与 `aria-controls`。
+- 快捷回复删除接入删除前确认；置顶按钮 `aria-label` 按状态动态设置。
+- 持久化加载按 id 去重，避免脏数据重复 id 导致误删多条。
+- 记忆 500 条、快捷回复 200 条上限，超限拒绝新增。
+
+### Changed
+
+- Token 本地估算改为 CJK 字符计 1、其余字符 / 4，降低中文低估偏差。
+- 导出 JSON 同时包含记忆与快捷回复。
+- `release.yml`：tag 触发时校验与 `VERSION.txt` 一致；sha256 校验文件只写文件名。
+- 冒烟测试覆盖 `loadState` 归一去重、事件订阅与内置字典 / 外置 JSON 双向键一致性。
+
 ## [0.1.0] - 2026-12-03
 
 ### Added

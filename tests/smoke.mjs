@@ -25,8 +25,12 @@ function makeElement(tag) {
     },
     addEventListener() {},
     setAttribute() {},
+    toggleAttribute() {},
     querySelector() {
       return null;
+    },
+    querySelectorAll() {
+      return [];
     },
     textContent: '',
     value: '',
@@ -35,6 +39,8 @@ function makeElement(tag) {
   };
 }
 
+const subscribedEvents = [];
+const sharedSettings = {};
 const sandbox = {
   console,
   crypto: globalThis.crypto,
@@ -42,8 +48,18 @@ const sandbox = {
   window: {},
   SillyTavern: {
     getContext: () => ({
-      extensionSettings: {},
+      extensionSettings: sharedSettings,
       saveSettingsDebounced() {},
+      eventSource: { on: (type) => subscribedEvents.push(type) },
+      event_types: {
+        MESSAGE_RECEIVED: 1,
+        MESSAGE_SENT: 1,
+        MESSAGE_DELETED: 1,
+        MESSAGE_EDITED: 1,
+        MESSAGE_SWIPED: 1,
+        CHAT_CHANGED: 1,
+        WORLDINFO_UPDATED: 1,
+      },
     }),
   },
   document: {
@@ -107,12 +123,17 @@ const messages = [
   { mes: '你好', role: 'user' },
   { mes: '你好呀', role: 'assistant' },
   { mes: '', is_user: true },
+  { mes: '系统旁白', is_system: true },
 ];
 const stats = internals.countChatStats(messages);
-assert(stats.messages === 3, 'stats counts messages');
+assert(stats.messages === 4, 'stats counts messages');
 assert(stats.user === 2, 'stats counts user messages');
 assert(stats.assistant === 1, 'stats counts assistant messages');
-assert(stats.roughTokens === Math.ceil(7 / 4), 'stats estimates rough tokens');
+assert(stats.system === 1, 'stats counts system messages separately');
+assert(stats.roughTokens === 9, 'stats estimates CJK-weighted rough tokens');
+
+assert(internals.estimateTokens('hello world') === Math.ceil(11 / 4), 'estimateTokens counts latin chars / 4');
+assert(internals.estimateTokens('你好') === 2, 'estimateTokens counts CJK chars one each');
 
 const normalizedSettings = internals.normalizeSettings({
   settings: { panelWidth: 9999, language: 'fr', compactMode: 'yes', confirmDestructive: 0 },
@@ -138,12 +159,55 @@ assert(internals.normalizeQuickReply({ label: '', snippet: 's' }) === null, 'emp
 const sorted = internals.sortPinnedFirst([{ pinned: false }, { pinned: true }]);
 assert(sorted[0].pinned === true && sorted[1].pinned === false, 'pinned entries sort first');
 
-const state = internals.getState();
-assert(Array.isArray(state.memories), 'state exposes memories array');
-assert(Array.isArray(state.quickReplies), 'state exposes quick replies array');
+// loadState: duplicate ids are deduped, dirty fields normalized.
+sharedSettings.SillyTavernToolbox = {
+  settings: { panelWidth: 240, language: 'xx' },
+  memories: [
+    { id: 'dup', text: '第一条', tag: 'a', source: 'user' },
+    { id: 'dup', text: '重复 id', tag: 'b', source: 'script' },
+    { text: '  脏数据  ', pinned: 0 },
+  ],
+  quickReplies: [
+    { id: 'r1', label: '回复一', snippet: '内容一' },
+    { id: 'r1', label: '重复', snippet: '内容二' },
+  ],
+};
+internals.loadState();
+const loaded = internals.getState();
+assert(loaded.memories.length === 2, 'duplicate memory ids are deduped');
+assert(loaded.memories[0].text === '第一条', 'first duplicate kept');
+assert(loaded.memories[1].pinned === false, 'dirty pinned flag coerced to boolean');
+assert(loaded.quickReplies.length === 1, 'duplicate reply ids are deduped');
+assert(loaded.settings.panelWidth === 300, 'loaded settings clamp width');
+assert(loaded.settings.language === 'auto', 'loaded settings fallback language');
 
+// registerEvents subscribes to the expected ST events.
+internals.registerEvents();
+assert(subscribedEvents.length === 7, `registerEvents subscribes 7 events, got ${subscribedEvents.length}`);
+assert(subscribedEvents.every((type) => type), 'every subscription resolves to a registered event type');
+
+// Public API surface works without throwing.
 ext.open();
 ext.close();
 ext.toggle();
+const settingsCopy = ext.getSettings();
+assert(typeof settingsCopy === 'object' && settingsCopy.language === 'auto', 'getSettings returns a settings copy');
+
+// Inline i18n dictionary must match external JSON in both directions.
+const enJson = JSON.parse(fs.readFileSync(path.join(root, 'i18n/en.json'), 'utf8'));
+const zhJson = JSON.parse(fs.readFileSync(path.join(root, 'i18n/zh-CN.json'), 'utf8'));
+const dictEn = internals.dictionary['en'];
+const dictZh = internals.dictionary['zh-CN'];
+const dictEnKeys = Object.keys(dictEn).sort();
+const dictZhKeys = Object.keys(dictZh).sort();
+const enJsonKeys = Object.keys(enJson).sort();
+const zhJsonKeys = Object.keys(zhJson).sort();
+assert(JSON.stringify(dictEnKeys) === JSON.stringify(enJsonKeys), 'inline en keys match en.json');
+assert(JSON.stringify(dictZhKeys) === JSON.stringify(zhJsonKeys), 'inline zh-CN keys match zh-CN.json');
+assert(JSON.stringify(enJsonKeys) === JSON.stringify(zhJsonKeys), 'en.json and zh-CN.json keys match');
+for (const key of dictEnKeys) {
+  assert(typeof dictEn[key] === 'string' && dictEn[key].length > 0, `en dictionary value for ${key} is non-empty`);
+  assert(typeof dictZh[key] === 'string' && dictZh[key].length > 0, `zh-CN dictionary value for ${key} is non-empty`);
+}
 
 console.log(`smoke tests passed: ${passed}`);

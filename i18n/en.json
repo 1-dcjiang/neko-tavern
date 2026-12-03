@@ -13,8 +13,10 @@
   "export": "Export JSON",
   "clearAll": "Clear all",
   "emptyMemory": "No memory entries yet. Record a preference, fact, or agreement first.",
-  "characterCount": "Characters",
-  "worldInfoCount": "World Info entries",
+  "memoryIntro": "Keep preferences, facts, and agreements with tags, sources, pinning, and search.",
+  "characterCount": "Character library",
+  "worldInfoCount": "World Info",
+  "libraryIntro": "Overview of the loaded character library and World Info names.",
   "noContext": "Character or World Info context is unavailable right now.",
   "quickReply": "Quick replies",
   "replyLabel": "Label",
@@ -31,6 +33,7 @@
   "width": "Panel width",
   "confirmDelete": "Confirm destructive actions",
   "confirmMemoryDelete": "Delete this memory?",
+  "confirmReplyDelete": "Delete this quick reply?",
   "confirmClearAll": "Delete all memories? This cannot be undone.",
   "sourceUser": "User",
   "sourceAssistant": "Character",
@@ -38,5 +41,7 @@
   "sourceScript": "Script",
   "close": "Close",
   "language": "Language",
-  "auto": "Auto"
+  "auto": "Auto",
+  "langZhCN": "简体中文",
+  "langEn": "English"
 }

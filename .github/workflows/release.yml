@@ -29,6 +29,10 @@ jobs:
         run: |
           VERSION=$(tr -d '[:space:]' < VERSION.txt)
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ] && [ "${GITHUB_REF_NAME}" != "v${VERSION}" ]; then
+            echo "Tag '${GITHUB_REF_NAME}' does not match VERSION.txt '${VERSION}'"
+            exit 1
+          fi
 
       - name: Package extension
         run: |
@@ -36,7 +40,7 @@ jobs:
           ZIP="dist/sillytavern-toolbox-${{ steps.version.outputs.version }}.zip"
           zip -r "$ZIP" . \
             -x '.git/*' '.github/*' '.vscode/*' 'tests/*' 'node_modules/*' 'dist/*' '*.log'
-          sha256sum "$ZIP" > "$ZIP.sha256"
+          (cd dist && sha256sum "$(basename "$ZIP")") > "$ZIP.sha256"
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2

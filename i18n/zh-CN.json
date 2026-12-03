@@ -13,8 +13,10 @@
   "export": "导出 JSON",
   "clearAll": "清空全部",
   "emptyMemory": "还没有记忆条目。先记录一条偏好、事实或约定。",
-  "characterCount": "角色数量",
-  "worldInfoCount": "世界书条目",
+  "memoryIntro": "记录偏好、事实与约定，支持标签、来源、固定与搜索。",
+  "characterCount": "角色库",
+  "worldInfoCount": "世界书",
+  "libraryIntro": "概览已加载的角色库与世界书名称。",
   "noContext": "当前无法读取角色或世界书上下文。",
   "quickReply": "快捷回复",
   "replyLabel": "名称",
@@ -31,6 +33,7 @@
   "width": "面板宽度",
   "confirmDelete": "删除前确认",
   "confirmMemoryDelete": "确定删除这条记忆吗？",
+  "confirmReplyDelete": "确定删除这条快捷回复吗？",
   "confirmClearAll": "确定清空全部记忆吗？此操作不可撤销。",
   "sourceUser": "用户",
   "sourceAssistant": "角色",
@@ -38,5 +41,7 @@
   "sourceScript": "脚本",
   "close": "关闭",
   "language": "语言",
-  "auto": "自动"
+  "auto": "自动",
+  "langZhCN": "简体中文",
+  "langEn": "English"
 }

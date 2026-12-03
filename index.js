@@ -6,7 +6,7 @@
  *
  * 原生 JavaScript + CSS，无构建步骤。面板包含：
  * - 记忆条目：本地记录、搜索、固定、删除与 JSON 导出；
- * - 角色 / 世界书概览：读取当前 ST 上下文里可用的角色与条目；
+ * - 角色 / 世界书概览：读取已加载的角色库与世界书名称；
  * - 聊天辅助：快捷回复与当前对话统计。
  */
 
@@ -17,6 +17,8 @@ const SETTINGS_KEY = 'SillyTavernToolbox';
 const MAX_MEMORY_TEXT = 5000;
 const MAX_SNIPPET = 1000;
 const MAX_TAG = 30;
+const MAX_MEMORY_ENTRIES = 500;
+const MAX_QUICK_REPLIES = 200;
 const PANEL_WIDTH_MIN = 300;
 const PANEL_WIDTH_MAX = 480;
 const LANGUAGE_OPTIONS = ['auto', 'zh-CN', 'en'];
@@ -51,8 +53,10 @@ const I18N = {
     export: '导出 JSON',
     clearAll: '清空全部',
     emptyMemory: '还没有记忆条目。先记录一条偏好、事实或约定。',
-    characterCount: '角色数量',
-    worldInfoCount: '世界书条目',
+    memoryIntro: '记录偏好、事实与约定，支持标签、来源、固定与搜索。',
+    characterCount: '角色库',
+    worldInfoCount: '世界书',
+    libraryIntro: '概览已加载的角色库与世界书名称。',
     noContext: '当前无法读取角色或世界书上下文。',
     quickReply: '快捷回复',
     replyLabel: '名称',
@@ -69,6 +73,7 @@ const I18N = {
     width: '面板宽度',
     confirmDelete: '删除前确认',
     confirmMemoryDelete: '确定删除这条记忆吗？',
+    confirmReplyDelete: '确定删除这条快捷回复吗？',
     confirmClearAll: '确定清空全部记忆吗？此操作不可撤销。',
     sourceUser: '用户',
     sourceAssistant: '角色',
@@ -77,6 +82,8 @@ const I18N = {
     close: '关闭',
     language: '语言',
     auto: '自动',
+    langZhCN: '简体中文',
+    langEn: 'English',
   },
   en: {
     subtitle: 'Multi-tab toolbox',
@@ -93,8 +100,10 @@ const I18N = {
     export: 'Export JSON',
     clearAll: 'Clear all',
     emptyMemory: 'No memory entries yet. Record a preference, fact, or agreement first.',
-    characterCount: 'Characters',
-    worldInfoCount: 'World Info entries',
+    memoryIntro: 'Keep preferences, facts, and agreements with tags, sources, pinning, and search.',
+    characterCount: 'Character library',
+    worldInfoCount: 'World Info',
+    libraryIntro: 'Overview of the loaded character library and World Info names.',
     noContext: 'Character or World Info context is unavailable right now.',
     quickReply: 'Quick replies',
     replyLabel: 'Label',
@@ -111,6 +120,7 @@ const I18N = {
     width: 'Panel width',
     confirmDelete: 'Confirm destructive actions',
     confirmMemoryDelete: 'Delete this memory?',
+    confirmReplyDelete: 'Delete this quick reply?',
     confirmClearAll: 'Delete all memories? This cannot be undone.',
     sourceUser: 'User',
     sourceAssistant: 'Character',
@@ -119,6 +129,8 @@ const I18N = {
     close: 'Close',
     language: 'Language',
     auto: 'Auto',
+    langZhCN: '简体中文',
+    langEn: 'English',
   },
 };
 
@@ -223,15 +235,40 @@ function uid() {
   return `id-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
+function estimateTokens(text) {
+  let cjk = 0;
+  let other = 0;
+  for (const ch of String(text ?? '')) {
+    if (/[⺀-鿿㐀-䶿぀-ヿ가-힯]/.test(ch)) cjk += 1;
+    else other += 1;
+  }
+  return Math.ceil(cjk + other / 4);
+}
+
 function loadState() {
   const context = getContext();
   const stored = context?.extensionSettings?.[SETTINGS_KEY];
-  const memories = Array.isArray(stored?.memories)
-    ? stored.memories.map(normalizeMemoryEntry).filter(Boolean)
-    : [];
-  const quickReplies = Array.isArray(stored?.quickReplies)
-    ? stored.quickReplies.map(normalizeQuickReply).filter(Boolean)
-    : [];
+
+  const memories = [];
+  const seenMemoryIds = new Set();
+  for (const raw of Array.isArray(stored?.memories) ? stored.memories : []) {
+    const entry = normalizeMemoryEntry(raw);
+    if (!entry || seenMemoryIds.has(entry.id)) continue;
+    seenMemoryIds.add(entry.id);
+    memories.push(entry);
+    if (memories.length >= MAX_MEMORY_ENTRIES) break;
+  }
+
+  const quickReplies = [];
+  const seenReplyIds = new Set();
+  for (const raw of Array.isArray(stored?.quickReplies) ? stored.quickReplies : []) {
+    const reply = normalizeQuickReply(raw);
+    if (!reply || seenReplyIds.has(reply.id)) continue;
+    seenReplyIds.add(reply.id);
+    quickReplies.push(reply);
+    if (quickReplies.length >= MAX_QUICK_REPLIES) break;
+  }
+
   state = {
     settings: normalizeSettings(stored),
     memories,
@@ -318,26 +355,25 @@ function sortPinnedFirst(entries) {
 
 function countChatStats(messages) {
   if (!Array.isArray(messages)) {
-    return { messages: 0, user: 0, assistant: 0, roughTokens: 0 };
+    return { messages: 0, user: 0, assistant: 0, system: 0, roughTokens: 0 };
   }
   let user = 0;
   let assistant = 0;
-  let characters = 0;
+  let system = 0;
+  let tokens = 0;
 
   for (const message of messages) {
-    const role = message?.role ?? (message?.is_user ? 'user' : 'assistant');
     const text = typeof message?.mes === 'string' ? message.mes : typeof message?.content === 'string' ? message.content : '';
-    characters += text.length;
-    if (role === 'user') user += 1;
+    tokens += estimateTokens(text);
+    if (message?.is_system) {
+      system += 1;
+      continue;
+    }
+    if (message?.is_user || message?.role === 'user') user += 1;
     else assistant += 1;
   }
 
-  return {
-    messages: messages.length,
-    user,
-    assistant,
-    roughTokens: Math.ceil(characters / 4),
-  };
+  return { messages: messages.length, user, assistant, system, roughTokens: tokens };
 }
 
 function getMessages() {
@@ -349,20 +385,30 @@ function listCharacters() {
   const context = getContext();
   const characters = context?.characters;
   if (!characters) return [];
-  if (Array.isArray(characters)) {
-    return characters.map((item) => item?.name ?? item?.avatar_url ?? t('sourceCharacter'));
-  }
-  return Object.values(characters).map((item) => item?.name ?? t('sourceCharacter'));}
+  const arr = Array.isArray(characters) ? characters : Object.values(characters);
+  return arr
+    .map((item) => (item && typeof item.name === 'string' && item.name) || t('sourceCharacter'))
+    .filter(Boolean);
+}
+
+function wiEntryName(item) {
+  const comment = typeof item?.comment === 'string' ? item.comment : '';
+  const rawKey = item?.key;
+  const key = Array.isArray(rawKey) ? rawKey.join(', ') : typeof rawKey === 'string' ? rawKey : '';
+  return comment || key || t('worldInfoCount');
+}
 
 function listWorldInfo() {
   const context = getContext();
-  const worldInfo = context?.worldInfo;
-  const entries = worldInfo?.entries ?? worldInfo;
-  if (!entries) return [];
-  if (Array.isArray(entries)) {
-    return entries.map((item) => item?.comment ?? item?.key ?? t('worldInfoCount'));
+  if (typeof context?.getWorldInfoNames === 'function') {
+    const names = context.getWorldInfoNames();
+    return Array.isArray(names) ? names.filter(Boolean) : [];
   }
-  return Object.values(entries).map((item) => item?.comment ?? item?.key ?? t('worldInfoCount'));
+  const fallback = context?.worldInfo;
+  const entries = fallback?.entries ?? fallback;
+  if (!entries) return [];
+  if (Array.isArray(entries)) return entries.map(wiEntryName);
+  return Object.values(entries).map(wiEntryName);
 }
 
 function renderMemory() {
@@ -370,7 +416,7 @@ function renderMemory() {
   body.replaceChildren();
 
   const intro = el('div', 'st-toolbox-intro');
-  intro.append(el('h2', '', t('memory')), el('p', '', t('emptyMemory')));
+  intro.append(el('h2', '', t('memory')), el('p', '', t('memoryIntro')));
 
   const form = el('div', 'st-toolbox-form');
   const textarea = el('textarea', 'st-toolbox-input');
@@ -397,6 +443,10 @@ function renderMemory() {
   const addButton = button(t('add'), 'st-toolbox-primary', () => {
     const text = sanitizeText(textarea.value);
     if (!text) return;
+    if (state.memories.length >= MAX_MEMORY_ENTRIES) {
+      debugLog('memory entry limit reached', MAX_MEMORY_ENTRIES);
+      return;
+    }
     state.memories.unshift(createMemoryEntry({ text, tag: tagInput.value, source: sourceSelect.value }));
     persist();
     renderMemory();
@@ -412,7 +462,7 @@ function renderMemory() {
 
   const list = el('div', 'st-toolbox-list');
   const footer = el('div', 'st-toolbox-list-footer');
-  const exportButton = button(t('export'), 'st-toolbox-secondary', () => exportJson('toolbox-memories', state.memories));
+  const exportButton = button(t('export'), 'st-toolbox-secondary', () => exportJson('toolbox-data', { memories: state.memories, quickReplies: state.quickReplies }));
   const clearButton = button(t('clearAll'), 'st-toolbox-danger', () => {
     if (state.settings.confirmDestructive && !window.confirm(t('confirmClearAll'))) return;
     state.memories = [];
@@ -445,13 +495,14 @@ function renderMemoryList(query) {
     main.append(text, meta);
 
     const actions = el('div', 'st-toolbox-card-actions');
-    const pinButton = button(entry.pinned ? t('pinned') : '📌', 'st-toolbox-icon-button', () => {
+    const pinLabel = entry.pinned ? t('pinned') : '📌';
+    const pinButton = button(pinLabel, 'st-toolbox-icon-button', () => {
       entry.pinned = !entry.pinned;
       entry.updatedAt = Date.now();
       persist();
       renderMemoryList(query);
     });
-    pinButton.setAttribute('aria-label', t('pinned'));
+    pinButton.setAttribute('aria-label', entry.pinned ? t('pinned') : t('memory'));
     const deleteButton = button(t('delete'), 'st-toolbox-icon-button st-toolbox-danger-text', () => {
       if (state.settings.confirmDestructive && !window.confirm(t('confirmMemoryDelete'))) return;
       state.memories = state.memories.filter((item) => item.id !== entry.id);
@@ -470,8 +521,9 @@ function renderLibrary() {
   body.replaceChildren();
 
   const intro = el('div', 'st-toolbox-intro');
-  intro.append(el('h2', '', t('library')), el('p', '', t('noContext')));
+  intro.append(el('h2', '', t('library')), el('p', '', t('libraryIntro')));
 
+  const hasContext = Boolean(getContext());
   const stats = el('div', 'st-toolbox-stats');
   const characters = listCharacters();
   const worldInfo = listWorldInfo();
@@ -480,6 +532,10 @@ function renderLibrary() {
   const lists = el('div', 'st-toolbox-two-column');
   lists.append(nameList(t('characterCount'), characters.slice(0, 20)));
   lists.append(nameList(t('worldInfoCount'), worldInfo.slice(0, 20)));
+
+  if (!hasContext) {
+    lists.append(el('div', 'st-toolbox-empty', t('noContext')));
+  }
 
   body.append(intro, stats, lists);
 }
@@ -543,6 +599,10 @@ function renderTools() {
     const label = sanitizeText(labelInput.value, MAX_TAG);
     const snippet = sanitizeText(snippetInput.value, MAX_SNIPPET);
     if (!label || !snippet) return;
+    if (state.quickReplies.length >= MAX_QUICK_REPLIES) {
+      debugLog('quick reply limit reached', MAX_QUICK_REPLIES);
+      return;
+    }
     state.quickReplies.unshift({ id: uid(), label, snippet, createdAt: Date.now() });
     persist();
     renderTools();
@@ -564,6 +624,7 @@ function renderTools() {
       const useButton = button('↩', 'st-toolbox-icon-button', () => insertQuickReply(reply));
       useButton.setAttribute('aria-label', t('replyLabel'));
       const deleteButton = button(t('delete'), 'st-toolbox-icon-button st-toolbox-danger-text', () => {
+        if (state.settings.confirmDestructive && !window.confirm(t('confirmReplyDelete'))) return;
         state.quickReplies = state.quickReplies.filter((item) => item.id !== reply.id);
         persist();
         renderTools();
@@ -582,25 +643,48 @@ function renderTools() {
 }
 
 function insertQuickReply(reply) {
-  const input = document.querySelector('#send_textarea') ?? document.querySelector('#chat-textarea') ?? document.querySelector('#chat-input');
-  if (input) {
-    input.value = reply.snippet;
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-    input.dispatchEvent(new Event('change', { bubbles: true }));
-    input.focus();
+  const input = document.querySelector('#send_textarea');
+  if (!input) {
+    debugLog('quick reply: chat input not found', reply.label);
     return;
   }
-  const context = getContext();
-  if (typeof context?.sendChatMessage === 'function') {
-    context.sendChatMessage(reply.snippet);
-  }
+  const start = typeof input.selectionStart === 'number' ? input.selectionStart : input.value.length;
+  const end = typeof input.selectionEnd === 'number' ? input.selectionEnd : input.value.length;
+  const before = input.value.slice(0, start);
+  const after = input.value.slice(end);
+  const needsSpace = before && !before.endsWith(' ') && !before.endsWith('\n') ? ' ' : '';
+  input.value = `${before}${needsSpace}${reply.snippet}${after}`;
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  input.dispatchEvent(new Event('change', { bubbles: true }));
+  input.focus();
   debugLog('quick reply inserted', reply.label);
 }
 
+function captureDraft() {
+  const body = document.getElementById('st-toolbox-body');
+  if (!body) return null;
+  const inputs = [...body.querySelectorAll('textarea, input, select')];
+  return inputs.map((node) => ({ value: node.value, checked: node.checked }));
+}
+
+function restoreDraft(draft) {
+  if (!draft) return;
+  const body = document.getElementById('st-toolbox-body');
+  if (!body) return;
+  const inputs = [...body.querySelectorAll('textarea, input, select')];
+  draft.forEach((saved, index) => {
+    if (!inputs[index]) return;
+    inputs[index].value = saved.value;
+    if (typeof saved.checked === 'boolean') inputs[index].checked = saved.checked;
+  });
+}
+
 function renderActiveTab() {
+  const draft = captureDraft();
   if (activeTabId === 'library') renderLibrary();
   else if (activeTabId === 'tools') renderTools();
   else renderMemory();
+  restoreDraft(draft);
 }
 
 function buildPanel() {
@@ -629,11 +713,13 @@ function buildPanel() {
     const navButton = button(`${tab.icon} ${t(tab.labelKey)}`, 'st-toolbox-tab', () => switchTab(tab.id));
     navButton.dataset.tabId = tab.id;
     navButton.setAttribute('role', 'tab');
+    navButton.setAttribute('aria-controls', 'st-toolbox-body');
     nav.append(navButton);
   }
 
   const body = el('section', 'st-toolbox-body');
   body.id = 'st-toolbox-body';
+  body.setAttribute('role', 'tabpanel');
 
   const footer = el('footer', 'st-toolbox-footer');
   footer.append(settingsRowCheckbox(t('compact'), state.settings.compactMode, (checked) => {
@@ -653,8 +739,9 @@ function buildPanel() {
   const languageRow = el('label', 'st-toolbox-setting');
   const languageSelect = document.createElement('select');
   languageSelect.className = 'st-toolbox-input';
+  const languageLabels = { 'auto': t('auto'), 'zh-CN': t('langZhCN'), 'en': t('langEn') };
   for (const value of LANGUAGE_OPTIONS) {
-    const option = el('option', '', value === 'auto' ? t('auto') : value);
+    const option = el('option', '', languageLabels[value]);
     option.value = value;
     if (state.settings.language === value) option.selected = true;
     languageSelect.append(option);
@@ -662,7 +749,7 @@ function buildPanel() {
   languageSelect.addEventListener('change', () => {
     state.settings.language = languageSelect.value;
     persist();
-    renderActiveTab();
+    rebuildPanel();
     debugLog('language changed', state.settings.language);
   });
   languageRow.append(el('span', '', t('language')), languageSelect);
@@ -684,7 +771,7 @@ function buildPanel() {
   footer.append(widthRow);
 
   drawer.append(header, nav, body, footer);
-  document.body.append(toggle, drawer);
+  document.body.append(drawer, toggle);
   panelCreated = true;
 }
 
@@ -721,19 +808,22 @@ function applyPanelSettings() {
   drawer.classList.toggle('compact', state.settings.compactMode);
 }
 
+function setDrawerOpen(open) {
+  const drawer = document.getElementById('st-toolbox-drawer');
+  if (!drawer) return;
+  drawer.classList.toggle('open', open);
+  drawer.setAttribute('aria-hidden', String(!open));
+  drawer.toggleAttribute('inert', !open);
+}
+
 function openPanel() {
   ensurePanel();
-  const drawer = document.getElementById('st-toolbox-drawer');
-  drawer.classList.add('open');
-  drawer.setAttribute('aria-hidden', 'false');
+  setDrawerOpen(true);
   debugLog('panel opened');
 }
 
 function closePanel() {
-  const drawer = document.getElementById('st-toolbox-drawer');
-  if (!drawer) return;
-  drawer.classList.remove('open');
-  drawer.setAttribute('aria-hidden', 'true');
+  setDrawerOpen(false);
   debugLog('panel closed');
 }
 
@@ -750,6 +840,13 @@ function ensurePanel() {
   renderNav();
   renderActiveTab();
   applyPanelSettings();
+}
+
+function rebuildPanel() {
+  document.getElementById('st-toolbox-toggle')?.remove();
+  document.getElementById('st-toolbox-drawer')?.remove();
+  panelCreated = false;
+  ensurePanel();
 }
 
 function exportJson(filename, rows) {
@@ -776,14 +873,15 @@ function registerEvents() {
     }
   };
 
-  subscribe('MESSAGE_RECEIVED', () => {
-    debugLog('message received, refreshing tools');
+  const refreshToolsIfActive = () => {
     if (activeTabId === 'tools') refreshChatStats();
-  });
-  subscribe('MESSAGE_SENT', () => {
-    debugLog('message sent, refreshing tools');
-    if (activeTabId === 'tools') refreshChatStats();
-  });
+  };
+
+  subscribe('MESSAGE_RECEIVED', refreshToolsIfActive);
+  subscribe('MESSAGE_SENT', refreshToolsIfActive);
+  subscribe('MESSAGE_DELETED', refreshToolsIfActive);
+  subscribe('MESSAGE_EDITED', refreshToolsIfActive);
+  subscribe('MESSAGE_SWIPED', refreshToolsIfActive);
   subscribe('CHAT_CHANGED', () => {
     debugLog('chat changed, refreshing active panel');
     renderActiveTab();
@@ -803,7 +901,10 @@ function init() {
   ensurePanel();
   registerEvents();
   document.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape') closePanel();
+    const drawer = document.getElementById('st-toolbox-drawer');
+    if (event.key === 'Escape' && drawer?.classList.contains('open')) {
+      closePanel();
+    }
   });
   debugLog('initialized', state.settings);
 }
@@ -824,12 +925,16 @@ window.ToolboxExtension = {
     createMemoryEntry,
     filterEntries,
     countChatStats,
+    estimateTokens,
     mergeSettings,
     normalizeSettings,
     normalizeMemoryEntry,
     normalizeQuickReply,
     clampPanelWidth,
     sortPinnedFirst,
+    loadState,
+    registerEvents,
+    dictionary: I18N,
     LANGUAGE_OPTIONS,
     getState: () => cloneState(state),
   },
