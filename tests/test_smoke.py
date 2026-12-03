@@ -246,6 +246,7 @@ def test_dashboard_context_shape() -> None:
     assert set(ctx.keys()) >= {"config", "active_card_id", "cards", "active", "snippets", "status"}
     assert ctx["status"]["ready"] is True
     assert len(ctx["cards"]) == 1
+    assert ctx["theater_url"].startswith("http://127.0.0.1:48911/theater")
 
 
 def test_save_card_ui_action_create_and_update() -> None:
@@ -504,6 +505,7 @@ class FakeTheater:
         self._stories = list(stories or [])
         self._import_error = import_error
         self._import_package = import_package
+        self.base_url = "http://127.0.0.1:48911"
         self.import_calls = 0
 
     def list_stories(self):
@@ -591,3 +593,31 @@ def test_send_to_theater_surfaces_non_exists_error() -> None:
     res = _run(plugin.send_to_theater())
     assert res.ok is False
     assert "numeric_v2_actor_failed" in res.error.message
+
+
+def test_open_theater_action_registers_same_tab_url() -> None:
+    """直达动作以 url + same_tab 注册：由本体前端在当前窗口打开剧场页。"""
+    plugin = _make_plugin()
+    _run(plugin.on_startup())
+    actions = plugin.list_actions
+    assert len(actions) == 1
+    act = actions[0]
+    assert act["id"] == "open_theater"
+    assert act["kind"] == "url"
+    assert act["open_in"] == "same_tab"
+    assert act["target"] == "http://127.0.0.1:48911/theater"
+
+
+def test_open_theater_action_target_carries_story_id() -> None:
+    """送入剧本后，直达动作目标带上对应 story_id，直接进该剧本。"""
+    plugin = _make_plugin()
+    _run(plugin.on_startup())
+    card_id = _activate_card(plugin, "露娜")
+    story_id = f"tv_{card_id}"[:128]
+
+    plugin._theater = FakeTheater(stories=[{"story_id": story_id, "title": "露娜"}])
+    res = _run(plugin.send_to_theater())
+    assert res.ok is True
+
+    act = plugin.list_actions[0]
+    assert act["target"] == f"http://127.0.0.1:48911/theater?story_id={story_id}"

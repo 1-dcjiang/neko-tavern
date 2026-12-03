@@ -15,6 +15,7 @@ import {
   Alert,
   Inline,
   EmptyState,
+  FileDownload,
   useLocalState,
 } from "@neko/plugin-ui"
 import type { HostedAction, PluginSurfaceProps } from "@neko/plugin-ui"
@@ -74,6 +75,7 @@ type State = {
   active: Card | null
   snippets: Snippet[]
   theater_links: Record<string, { card_id: string; story_id: string; title: string; updated_at: number }>
+  theater_url: string
   status: { ready: boolean; enabled: boolean }
 }
 
@@ -313,10 +315,10 @@ export default function Panel(props: PluginSurfaceProps<State>) {
         <Grid>
           <Card title="角色卡列表">
             <Stack>
-              {state.cards.length === 0 && (
+              {(state.cards ?? []).length === 0 && (
                 <EmptyState icon="folder" title="还没有角色卡" description="先在右侧新建一张，或导入酒馆角色卡。" />
               )}
-              {state.cards.map((c) => (
+              {(state.cards ?? []).map((c) => (
                 <Field key={c.id} label={`${c.name} · 好感 ${c.affection}`}>
                   <Stack>
                     <Text color="muted">
@@ -430,8 +432,8 @@ export default function Panel(props: PluginSurfaceProps<State>) {
             <Stack>
               <Grid>
                 <StatCard label="好感度" value={active.session.affection} />
-                <StatCard label="备注数" value={active.session.notes.length} />
-                <StatCard label="世界书条目" value={active.worldbook.length} />
+                <StatCard label="备注数" value={(active.session.notes ?? []).length} />
+                <StatCard label="世界书条目" value={(active.worldbook ?? []).length} />
               </Grid>
               <Field label="好感度（-100 ~ 100）">
                 <Input
@@ -472,10 +474,10 @@ export default function Panel(props: PluginSurfaceProps<State>) {
               >
                 加入备注
               </ActionButton>
-              {active.session.notes.length === 0 && (
+              {(active.session.notes ?? []).length === 0 && (
                 <Text color="muted">暂无备注。</Text>
               )}
-              {active.session.notes.map((n) => (
+              {(active.session.notes ?? []).map((n) => (
                 <Field key={n.id} label={n.tag || "备注"}>
                   <Stack>
                     <Text>{n.text}</Text>
@@ -517,10 +519,10 @@ export default function Panel(props: PluginSurfaceProps<State>) {
               保存话术
             </ActionButton>
             <Divider />
-            {state.snippets.length === 0 && (
+            {(state.snippets ?? []).length === 0 && (
               <Text color="muted">暂无话术片段。</Text>
             )}
-            {state.snippets.map((s) => (
+            {(state.snippets ?? []).map((s) => (
               <Field key={s.id} label={`${s.label} · ${cardName(s.card_id)}`}>
                 <Stack>
                   <Text color="secondary">{s.snippet}</Text>
@@ -544,6 +546,9 @@ export default function Panel(props: PluginSurfaceProps<State>) {
               <Text color="muted">
                 把当前角色卡转为原生小剧场剧本并导入；演绎流程、会话历史与记忆隔离由剧场原生引擎保证，不写入宿主本体记忆。
               </Text>
+              {state.theater_url && (
+                <FileDownload href={state.theater_url} label="进入小剧场" tone="primary" />
+              )}
               <ActionButton
                 action={sendToTheater ?? fallbackAction("send_to_theater")}
                 values={{ card_id: active?.id ?? "" }}

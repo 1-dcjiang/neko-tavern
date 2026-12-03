@@ -49,6 +49,10 @@ class _Ui:
 class _FakePluginBase:
     def __init__(self, ctx=None) -> None:
         self.ctx = ctx
+        self.list_actions: list[dict] = []
+
+    def set_list_actions(self, actions) -> None:
+        self.list_actions = list(actions or [])
 
 
 def _host_plugin_package_dirs() -> list[str]:

@@ -82,6 +82,7 @@
   "ui.send_to_theater.label": "送入小剧场",
   "ui.theater_stories.label": "读取剧场剧本",
   "ui.remember_theater_summary.label": "保存剧场关系摘要",
+  "ui.open_theater.label": "进入小剧场",
   "ui.tab.cards": "角色卡",
   "ui.tab.session": "会话档案",
   "ui.tab.snippets": "话术",

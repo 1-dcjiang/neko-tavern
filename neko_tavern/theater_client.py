@@ -38,6 +38,11 @@ class TheaterClient:
             urllib.request.HTTPSHandler(context=ssl.create_default_context()),
         )
 
+    @property
+    def base_url(self) -> str:
+        """剧场后端基址（供面板拼直达页面地址）。"""
+        return self._base
+
     # ── 底层请求 ──────────────────────────────────────────────────────────
 
     def _ensure_token(self) -> str:

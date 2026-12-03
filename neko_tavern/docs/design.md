@@ -146,6 +146,7 @@ ST 卡 → v2.2 包映射：
 - **模型可主动调用的工具**（`@llm_tool`，同时叠 `@plugin_entry`）：`tavern_list_cards`（列卡）、`tavern_get_card`（读完整设定）、`tavern_active_persona`（装配当前角色人设）、`tavern_session_notes`（会话档案）、`tavern_list_snippets`（话术）。这些入口注册进宿主 `ToolRegistry`，模型在开场或角色扮演时按需从插件私有库取用；工具名带 `tavern_` 前缀避免与其他插件撞名。
 - **仅 `@plugin_entry` 的入口**（面板 / 插件间调用，不暴露给模型主动写）：`create_card`、`update_card`、`delete_card`、`activate_card`、`import_st_card`、`export_cards`、`add_session_note`、`delete_session_note`、`set_affection`、`set_session_summary`、`create_snippet`、`delete_snippet`。
 - **面板上下文**（`@ui.context(id="dashboard")`）：返回当前设置、激活角色、卡片简表、话术列表与状态。
+- **面板 surface id 约束**：`plugin.toml` 中 `[[plugin.ui.panel]]` 的 `id` 必须为宿主惯例值 `main`（动作分发按 `panel:<surface_id>` 校验，宿主未声明时默认归 `main`；写成其他值会导致面板动作被拒 `PLUGIN_UI_SURFACE_NOT_FOUND`）。`context` 名可自定义，与 surface id 解耦，本插件挂在 `dashboard` 上下文。
 - **面板动作**（`@ui.action`）：`save_card`、`import_card`、`save_settings`，复用 AI 入口逻辑的薄包装（激活 / 删除卡片、加 / 删备注、更新好感度、保存 / 删除话术），以及剧场补齐动作 `send_to_theater`、`theater_stories`、`remember_theater_summary`。
 - 面板为 hosted-tsx，五标签页：角色卡 / 会话档案 / 话术 / 小剧场 / 设置。
 

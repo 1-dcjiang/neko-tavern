@@ -86,6 +86,7 @@ class NekoTavernPlugin(NekoPluginBase):
         await self._load_settings()
         await self._load_state()
         self._ready = True
+        self._register_theater_action()
         self.report_status({"ready": True, "cards": len(self._store.list_cards())})
         return Ok({"status": "ready", "cards": len(self._store.list_cards())})
 
@@ -890,6 +891,41 @@ class NekoTavernPlugin(NekoPluginBase):
         data = await asyncio.to_thread(self._theater.list_stories)
         return str(data.get("character_id") or "")
 
+    def _theater_target_path(self, card_id: str = "") -> str:
+        """推导本体小剧场直达相对路径；有对应剧本时带上 story_id，否则进选剧页。"""
+        links = self._store.theater_links()
+        link: dict[str, Any] | None = None
+        if card_id and links.get(card_id):
+            link = links[card_id]
+        elif self._store.active_card_id() and links.get(self._store.active_card_id()):
+            link = links[self._store.active_card_id()]
+        elif links:
+            link = next(iter(links.values()))
+        story_id = str((link or {}).get("story_id") or "").strip()
+        return f"/theater?story_id={story_id}" if story_id else "/theater"
+
+    def _theater_page_url(self, card_id: str = "") -> str:
+        """剧场页面绝对地址（剧场后端与插件管理窗口不同源，必须用绝对地址）。"""
+        return self._theater.base_url + self._theater_target_path(card_id)
+
+    def _register_theater_action(self) -> None:
+        """注册本体列表上的“进入小剧场”直达动作（不改本体，复用宿主既有跳转逻辑）。
+
+        kind=url + open_in=same_tab：由本体前端在当前窗口整页导航到剧场页。
+        """
+        try:
+            self.set_list_actions([
+                {
+                    "id": "open_theater",
+                    "label": tr("ui.open_theater.label", default="进入小剧场"),
+                    "kind": "url",
+                    "target": self._theater_page_url(),
+                    "open_in": "same_tab",
+                }
+            ])
+        except Exception as exc:  # noqa: BLE001 - 列表动作非关键路径，失败不阻断插件
+            self.logger.warning("set_list_actions failed: %s", exc)
+
     @ui.action(
         id="send_to_theater",
         label=tr("ui.send_to_theater.label", default="送入小剧场"),
@@ -969,6 +1005,7 @@ class NekoTavernPlugin(NekoPluginBase):
             str(story.get("title") or card["name"]),
         )
         await self._persist()
+        self._register_theater_action()
         return Ok({"story": story, "link": link, "reused": reused})
 
     @ui.action(
@@ -1059,6 +1096,7 @@ class NekoTavernPlugin(NekoPluginBase):
             "active": self._store.active_card(),
             "snippets": self._store.list_snippets(),
             "theater_links": self._store.theater_links(),
+            "theater_url": self._theater_page_url(),
             "status": {"ready": self._ready, "enabled": self._settings.get("enabled", True)},
         }
 

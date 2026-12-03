@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-04
+
 ### Added
 
 - **小剧场补齐层**：复用宿主原生 `theater-numeric` 独立会话引擎完成角色扮演演绎与记忆隔离；插件侧只做 ST 卡 → v2.2 剧本导入、素材映射、反向读取既有剧本角色、结束关系摘要私有回写。**不改动宿主后端与剧场前端页面**，仅调用剧场既有 HTTP 接口。
@@ -11,9 +13,12 @@
   - `theater_client.py`：标准库 urllib 同步客户端，空 `ProxyHandler({})` 绕系统代理；CSRF token 从 `page_config` 取并缓存，写请求带 `X-CSRF-Token` 与同源 `Origin` / `Referer`；覆盖 stories / memory / import / delete / start / resume / input / end / active / session 既有接口。
   - 仓库层增补 `theater_links`（`card_id ↔ {story_id, title, updated_at}`）送入映射；删除角色卡时同步清理对应映射。
   - 三个仅面板动作入口（不挂 `@llm_tool`）：`send_to_theater`（送入剧场）、`theater_stories`（反向读取既有剧本与角色）、`remember_theater_summary`（摘要私有回写）；面板新增「小剧场」标签页；中英 i18n 补齐。
+- **直达小剧场入口**：头部列表动作以 `url + same_tab` 注册，由宿主前端在当前窗口整页导航到剧场页；面板「小剧场」标签页另提供「进入小剧场」按钮，经 hosted 消息桥在宿主窗口打开；上下文下发 `theater_url`，送入剧本后直达目标带上对应 `story_id`。
 
 ### Fixed
 
+- **面板动作被 surface 拒绝、点击无反应**：面板 surface id 误用 `dashboard`，宿主动作校验按 `panel:main` 归属查找导致 `PLUGIN_UI_SURFACE_NOT_FOUND`，会话档案的好感度 / 摘要 / 备注等按钮收不到后端入口。现面板 id 对齐宿主惯例 `main`，context 名保留 `dashboard` 解耦。
+- **面板数组 / 对象空值兜底**：角色卡、备注、世界书、话术等列表读取补 `?? []` / 判空，消除 `Cannot read properties of undefined (reading 'length')` 告警隐患。
 - **剧场包作者提示字段超后端 384 token 上限**：背景、猫娘身份、`role_overlay`、开场摘要在长素材下会被后端编译器拒绝（`actor_prompt_field_too_large`）。现按 UTF-8 字节预算 320 在完整字符边界截断，背景逐条累加预算（首块超预算截断、后续块超预算跳过）；新增超长素材不超预算的回归测试。
 
 ## [0.2.1] - 2026-12-03

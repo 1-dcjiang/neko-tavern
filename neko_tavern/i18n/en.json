@@ -82,6 +82,7 @@
   "ui.send_to_theater.label": "Send to theater",
   "ui.theater_stories.label": "Read theater scripts",
   "ui.remember_theater_summary.label": "Save theater summary",
+  "ui.open_theater.label": "Open theater",
   "ui.tab.cards": "Cards",
   "ui.tab.session": "Session",
   "ui.tab.snippets": "Snippets",
