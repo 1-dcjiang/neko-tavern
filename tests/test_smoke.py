@@ -6,7 +6,7 @@ import asyncio
 import json
 from pathlib import Path
 
-from neko_tavern import NekoTavernPlugin
+from neko_tavern import NekoTavernPlugin, theater_client
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -495,3 +495,99 @@ def test_readonly_entries_are_registered_as_llm_tools() -> None:
     assert all(n.startswith("tavern_") for n in llm_names.values())
     # 写操作不得暴露给模型主动调用
     assert not write_entries_with_tool, f"写操作误挂 llm_tool: {write_entries_with_tool}"
+
+
+class FakeTheater:
+    """替身剧场客户端：记录导入调用，可预置已有剧本 / 导入异常。"""
+
+    def __init__(self, stories=None, import_error=None, import_package=None):
+        self._stories = list(stories or [])
+        self._import_error = import_error
+        self._import_package = import_package
+        self.import_calls = 0
+
+    def list_stories(self):
+        return {"ok": True, "stories": list(self._stories)}
+
+    def import_package(self, package):
+        self.import_calls += 1
+        if self._import_error:
+            raise self._import_error
+        return self._import_package
+
+
+def _activate_card(plugin: NekoTavernPlugin, name: str) -> str:
+    created = _run(plugin.create_card(name=name, description="月之少女"))
+    card_id = created.value["card"]["id"]
+    _run(plugin.activate_card(card_id=card_id))
+    return card_id
+
+
+def test_send_to_theater_reuses_existing_story() -> None:
+    plugin = _make_plugin()
+    _run(plugin.on_startup())
+    card_id = _activate_card(plugin, "露娜")
+    story_id = f"tv_{card_id}"[:128]
+
+    plugin._theater = FakeTheater(stories=[{"story_id": story_id, "title": "露娜"}])
+    res = _run(plugin.send_to_theater())
+
+    assert res.ok is True
+    assert res.value["reused"] is True
+    assert plugin._theater.import_calls == 0
+    assert plugin._store.theater_link(card_id)["story_id"] == story_id
+
+
+def test_send_to_theater_imports_new_story() -> None:
+    plugin = _make_plugin()
+    _run(plugin.on_startup())
+    card_id = _activate_card(plugin, "露娜")
+    story_id = f"tv_{card_id}"[:128]
+
+    plugin._theater = FakeTheater(
+        stories=[],
+        import_package={"ok": True, "package": {"story_id": story_id, "title": "露娜"}},
+    )
+    res = _run(plugin.send_to_theater())
+
+    assert res.ok is True
+    assert res.value["reused"] is False
+    assert plugin._theater.import_calls == 1
+    assert plugin._store.theater_link(card_id)["story_id"] == story_id
+
+
+def test_send_to_theater_exists_race_falls_back_to_list() -> None:
+    plugin = _make_plugin()
+    _run(plugin.on_startup())
+    card_id = _activate_card(plugin, "露娜")
+    story_id = f"tv_{card_id}"[:128]
+
+    err = theater_client.TheaterClientError("HTTP 409：numeric_story_exists：剧场请求被拒绝")
+    fake = FakeTheater(stories=[], import_error=err)
+    original_list = fake.list_stories
+
+    def list_after_import():
+        if fake.import_calls > 0:
+            fake._stories = [{"story_id": story_id, "title": "露娜"}]
+        return original_list()
+
+    fake.list_stories = list_after_import
+    plugin._theater = fake
+
+    res = _run(plugin.send_to_theater())
+    assert res.ok is True
+    assert res.value["reused"] is True
+    assert plugin._store.theater_link(card_id)["story_id"] == story_id
+
+
+def test_send_to_theater_surfaces_non_exists_error() -> None:
+    plugin = _make_plugin()
+    _run(plugin.on_startup())
+    _activate_card(plugin, "露娜")
+
+    err = theater_client.TheaterClientError("HTTP 502：numeric_v2_actor_failed：剧场请求被拒绝")
+    plugin._theater = FakeTheater(stories=[], import_error=err)
+
+    res = _run(plugin.send_to_theater())
+    assert res.ok is False
+    assert "numeric_v2_actor_failed" in res.error.message

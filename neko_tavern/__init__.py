@@ -927,21 +927,49 @@ class NekoTavernPlugin(NekoPluginBase):
         package = theater_pack.build_numeric_package(
             card, snippets=self._store.list_snippets(card["id"])
         )
+        story_id = str(package["meta"]["story_id"])
+
+        def _find(existing: dict[str, Any]) -> dict[str, Any] | None:
+            for row in existing.get("stories") or []:
+                if str(row.get("story_id")) == story_id:
+                    return row
+            return None
+
+        # 幂等：后端已存在同一剧本时直接复用，避免重复导入触发 409 numeric_story_exists。
         try:
-            result = await asyncio.to_thread(self._theater.import_package, package)
+            existing = await asyncio.to_thread(self._theater.list_stories)
+            story = _find(existing)
         except theater_client.TheaterClientError as exc:
             return Err(SdkError(str(exc)))
-        if not result.get("ok"):
-            return Err(SdkError(f"导入小剧场失败：{result.get('reason') or '未知错误'}"))
 
-        story = result.get("package") or {}
+        reused = story is not None
+        if story is None:
+            try:
+                result = await asyncio.to_thread(self._theater.import_package, package)
+            except theater_client.TheaterClientError as exc:
+                # 竞态 / 状态漂移：后端实际已存在，回读一次复用，不当作失败。
+                if "numeric_story_exists" not in str(exc):
+                    return Err(SdkError(str(exc)))
+                try:
+                    existing = await asyncio.to_thread(self._theater.list_stories)
+                    story = _find(existing)
+                except theater_client.TheaterClientError:
+                    story = None
+                if story is None:
+                    return Err(SdkError(str(exc)))
+                reused = True
+            else:
+                if not result.get("ok"):
+                    return Err(SdkError(f"导入小剧场失败：{result.get('reason') or '未知错误'}"))
+                story = result.get("package") or {}
+
         link = self._store.upsert_theater_link(
             card["id"],
-            str(story.get("story_id") or ""),
+            str(story.get("story_id") or story_id),
             str(story.get("title") or card["name"]),
         )
         await self._persist()
-        return Ok({"story": story, "link": link})
+        return Ok({"story": story, "link": link, "reused": reused})
 
     @ui.action(
         id="theater_stories",

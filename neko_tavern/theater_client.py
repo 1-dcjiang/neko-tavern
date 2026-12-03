@@ -73,7 +73,17 @@ class TheaterClient:
             with self._opener.open(req, timeout=self._timeout) as resp:
                 body = resp.read()
         except urllib.error.HTTPError as exc:
-            raise TheaterClientError(f"HTTP {exc.code}：剧场请求被拒绝") from exc
+            detail = ""
+            try:
+                body = exc.read()
+                if body:
+                    data = json.loads(body.decode("utf-8"))
+                    reason = str(data.get("reason") or "")
+                    if reason:
+                        detail = f"：{reason}"
+            except (ValueError, UnicodeDecodeError, AttributeError, OSError):
+                detail = ""
+            raise TheaterClientError(f"HTTP {exc.code}{detail}：剧场请求被拒绝") from exc
         except urllib.error.URLError as exc:
             raise TheaterClientError(f"剧场后端不可达：{exc.reason}") from exc
 

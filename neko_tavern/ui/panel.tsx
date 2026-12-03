@@ -105,6 +105,17 @@ const secondaryBtn = {
   fontSize: 12,
 }
 
+const primaryBtn = {
+  padding: "8px 14px",
+  borderRadius: 8,
+  border: "1px solid #2563eb",
+  background: "#2563eb",
+  color: "#ffffff",
+  cursor: "pointer",
+  fontSize: 13,
+  fontWeight: 600,
+}
+
 const tabBtn = {
   padding: "6px 14px",
   borderRadius: 8,
@@ -251,8 +262,14 @@ export default function Panel(props: PluginSurfaceProps<State>) {
     setTheaterMsg("")
     if (!sendToTheater) return
     try {
-      await sendToTheater.call({ card_id: active?.id ?? "" })
-      setTheaterMsg("已送入小剧场；到本体小剧场入口即可进入演绎。")
+      const res = await sendToTheater.call({ card_id: active?.id ?? "" })
+      const reused = res?.value?.reused ?? res?.reused ?? false
+      setTheaterMsg(
+        reused
+          ? "该角色已在小剧场中，已复用现有剧本。"
+          : "已送入小剧场；到本体小剧场入口即可进入演绎。",
+      )
+      await loadTheaterStories()
     } catch (err) {
       setTheaterMsg(err instanceof Error ? err.message : "送入小剧场失败")
     }
