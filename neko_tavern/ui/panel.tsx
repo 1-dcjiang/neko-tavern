@@ -14,7 +14,6 @@ import {
   Field,
   Alert,
   Inline,
-  Select,
   EmptyState,
   useLocalState,
 } from "@neko/plugin-ui"
@@ -106,6 +105,24 @@ const secondaryBtn = {
   fontSize: 12,
 }
 
+const tabBtn = {
+  padding: "6px 14px",
+  borderRadius: 8,
+  border: "1px solid #d4d4d8",
+  background: "#fafafa",
+  cursor: "pointer",
+  fontSize: 13,
+  color: "#52525b",
+}
+
+const tabBtnActive = {
+  ...tabBtn,
+  background: "#2563eb",
+  borderColor: "#2563eb",
+  color: "#ffffff",
+  fontWeight: 600,
+}
+
 function fallbackAction(id: string): HostedAction {
   return { id, call: async () => {} } as HostedAction
 }
@@ -182,6 +199,7 @@ export default function Panel(props: PluginSurfaceProps<State>) {
   const [cfgExample, setCfgExample] = useLocalState("c_example", () => state.config?.include_example_in_persona ?? false)
   const [theaterStories, setTheaterStories] = useLocalState("th_stories", () => [] as TheaterStory[])
   const [theaterMsg, setTheaterMsg] = useLocalState("th_msg", () => "")
+  const [theaterSummary, setTheaterSummary] = useLocalState("th_summary", () => "")
 
   const saveCard = findAction("save_card")
   const importCard = findAction("import_card")
@@ -240,16 +258,38 @@ export default function Panel(props: PluginSurfaceProps<State>) {
     }
   }
 
+  const rememberTheaterSummary = async () => {
+    setTheaterMsg("")
+    if (!rememberSummaryAct) return
+    const summary = theaterSummary.trim()
+    if (!summary) {
+      setTheaterMsg("摘要内容不能为空")
+      return
+    }
+    try {
+      await rememberSummaryAct.call({ card_id: active?.id ?? "", summary })
+      setTheaterSummary("")
+      setTheaterMsg("关系摘要已保存到私有档案。")
+    } catch (err) {
+      setTheaterMsg(err instanceof Error ? err.message : "保存摘要失败")
+    }
+  }
+
   return (
     <Page title="酒馆伙伴" subtitle="角色卡 · 会话档案 · 快捷话术">
       <Section>
-        <Field label="面板">
-          <Select
-            value={tab}
-            onChange={(v: string) => setTab(v)}
-            options={TABS}
-          />
-        </Field>
+        <Inline gap={8} wrap>
+          {TABS.map((t) => (
+            <button
+              key={t.value}
+              type="button"
+              style={tab === t.value ? tabBtnActive : tabBtn}
+              onClick={() => setTab(t.value)}
+            >
+              {t.label}
+            </button>
+          ))}
+        </Inline>
       </Section>
 
       {tab === "cards" && (
@@ -372,9 +412,9 @@ export default function Panel(props: PluginSurfaceProps<State>) {
           ) : (
             <Stack>
               <Grid>
-                <StatCard title="好感度" value={active.session.affection} />
-                <StatCard title="备注数" value={active.session.notes.length} />
-                <StatCard title="世界书条目" value={active.worldbook.length} />
+                <StatCard label="好感度" value={active.session.affection} />
+                <StatCard label="备注数" value={active.session.notes.length} />
+                <StatCard label="世界书条目" value={active.worldbook.length} />
               </Grid>
               <Field label="好感度（-100 ~ 100）">
                 <Input
@@ -494,7 +534,16 @@ export default function Panel(props: PluginSurfaceProps<State>) {
               >
                 送入小剧场
               </ActionButton>
-              {theaterMsg && <Alert variant="info" title="状态">{theaterMsg}</Alert>}
+              <Divider />
+              <Field label="演绎后关系摘要（存回私有档案，不进本体记忆）">
+                <Textarea value={theaterSummary} onChange={(v: string) => setTheaterSummary(v)} />
+              </Field>
+              <Inline gap={2} wrap>
+                <button type="button" style={secondaryBtn} onClick={rememberTheaterSummary}>
+                  保存关系摘要
+                </button>
+              </Inline>
+              {theaterMsg && <Alert tone="info">{theaterMsg}</Alert>}
               {state.theater_links && Object.keys(state.theater_links).length > 0 && (
                 <Field label="已送入的角色">
                   <Stack>
@@ -549,7 +598,7 @@ export default function Panel(props: PluginSurfaceProps<State>) {
             <Field label="人设纳入示例对话">
               <Switch checked={cfgExample} onChange={(v: boolean) => setCfgExample(v)} />
             </Field>
-            <Alert variant="info" title="提示">
+            <Alert tone="info">
               对话仍走 N.E.K.O 宿主通道；本插件只管理角色卡、档案与人设装配，不另起模型后端。
               数量上限（角色卡 / 每卡备注 / 话术）当前在配置文件 plugin.toml 的 [settings] 中调整。
             </Alert>
