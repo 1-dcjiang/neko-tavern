@@ -68,6 +68,8 @@ def normalize_tags(values: Any) -> list[str]:
     """标签白名单：中文/字母/数字/下划线/短横线，去重保序，上限 MAX_TAGS。"""
     if isinstance(values, str):
         values = re.split(r"[,，;；]", values)
+    elif not isinstance(values, (list, tuple)):
+        values = []
     tags: list[str] = []
     for raw in values or []:
         tag = sanitize_tag(raw)
@@ -94,6 +96,25 @@ def clamp_affection(value: Any) -> int:
         return clamp(int(value), AFFECTION_MIN, AFFECTION_MAX)
     except (TypeError, ValueError, OverflowError):
         return 0
+
+
+def safe_order(value: Any, default: int = 0) -> int:
+    """把世界书排序值归一为安全 int；非数值 / NaN / 越界回退默认值，不抛异常。"""
+    try:
+        return clamp(int(value), 0, 9999)
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
+def normalize_greetings(values: Any) -> list[str]:
+    """开场白列表归一：字符串包成单元素，非列表丢弃；逐条定界，上限 10 条。"""
+    if isinstance(values, str):
+        values = [values] if values.strip() else []
+    elif not isinstance(values, (list, tuple)):
+        values = []
+    return [
+        sanitize_text(g, MAX_FIRST_MES) for g in values if str(g).strip()
+    ][:10]
 
 
 def _empty_session(affection: int = 0) -> dict[str, Any]:
@@ -128,7 +149,7 @@ def make_world_entry(
         "content": sanitize_text(content, MAX_WORLD_CONTENT),
         "comment": sanitize_text(comment, MAX_LABEL),
         "constant": bool(constant),
-        "order": clamp(int(order or 0), 0, 9999),
+        "order": safe_order(order),
     }
 
 
@@ -169,9 +190,7 @@ def make_card(fields: dict[str, Any], source: str = "local", affection: int = 0)
         "post_history_instructions": sanitize_text(
             f.get("post_history_instructions", ""), MAX_POST_HISTORY
         ),
-        "greetings": [
-            sanitize_text(g, MAX_FIRST_MES) for g in (f.get("greetings") or []) if str(g).strip()
-        ][:10],
+        "greetings": normalize_greetings(f.get("greetings")),
         "worldbook": worldbook[:MAX_WORLD_ENTRIES],
         "tags": normalize_tags(f.get("tags")),
         "creator": sanitize_text(f.get("creator", ""), MAX_LABEL, keep_newlines=False),
@@ -202,15 +221,17 @@ def update_card_fields(card: dict[str, Any], fields: dict[str, Any]) -> list[str
     }
     for key, (limit, keep_nl) in text_fields.items():
         if key in f:
-            card[key] = sanitize_text(f[key], limit, keep_newlines=keep_nl)
+            cleaned = sanitize_text(f[key], limit, keep_newlines=keep_nl)
+            # 角色名不允许被清空：清洗后为空则保留原值，不覆盖。
+            if key == "name" and not cleaned:
+                continue
+            card[key] = cleaned
             applied.append(key)
     if "tags" in f:
         card["tags"] = normalize_tags(f["tags"])
         applied.append("tags")
     if "greetings" in f:
-        card["greetings"] = [
-            sanitize_text(g, MAX_FIRST_MES) for g in (f["greetings"] or []) if str(g).strip()
-        ][:10]
+        card["greetings"] = normalize_greetings(f["greetings"])
         applied.append("greetings")
     if "worldbook" in f and isinstance(f["worldbook"], list):
         card["worldbook"] = [

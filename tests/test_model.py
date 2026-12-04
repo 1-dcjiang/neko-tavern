@@ -118,3 +118,40 @@ def test_assemble_persona_empty_card() -> None:
     persona = model.assemble_persona(None)
     assert persona == {"name": "", "system_prompt": "", "persona_text": "",
                        "worldbook_entries": [], "greeting": ""}
+
+
+def test_worldbook_order_coerces_unsafe_types_without_raising() -> None:
+    # 字符串数字可转；列表 / None / NaN 等非法类型回退默认 0，不抛 ValueError/TypeError
+    card = model.make_card({
+        "name": "脏卡",
+        "worldbook": [
+            {"keys": ["a"], "content": "字符串 order", "order": "3"},
+            {"keys": ["b"], "content": "列表 order", "order": [1, 2]},
+            {"keys": ["c"], "content": "None order", "order": None},
+        ],
+    })
+    orders = [e["order"] for e in card["worldbook"]]
+    assert orders == [3, 0, 0]
+
+
+def test_normalize_tags_handles_non_iterable_without_raising() -> None:
+    assert model.normalize_tags(123) == []
+    assert model.normalize_tags(None) == []
+    # 列表内的数字元素规范化为合法数字标签，不抛 TypeError
+    assert model.normalize_tags(["猫", 42]) == ["猫", "42"]
+
+
+def test_normalize_greetings_wraps_string_and_drops_garbage() -> None:
+    assert model.normalize_greetings("单条开场") == ["单条开场"]
+    assert model.normalize_greetings(None) == []
+    assert model.normalize_greetings(123) == []
+    card = model.make_card({"name": "卡", "greetings": "字符串开场白"})
+    assert card["greetings"] == ["字符串开场白"]
+
+
+def test_update_card_rejects_empty_name_keeps_original() -> None:
+    card = model.make_card({"name": "原名"})
+    applied = model.update_card_fields(card, {"name": "   ", "description": "新描述"})
+    assert "name" not in applied
+    assert card["name"] == "原名"
+    assert card["description"] == "新描述"

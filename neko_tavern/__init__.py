@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import os
 from typing import Any
 
@@ -78,6 +79,8 @@ class NekoTavernPlugin(NekoPluginBase):
         self._theater = theater_client.TheaterClient()
         # 非 None 表示持久化状态未能可信地读到，此时禁止一切写入，防止用空库覆盖旧存档
         self._persist_error: str | None = "插件尚未完成启动初始化"
+        # 上一次成功落盘的状态快照；写盘失败时回滚内存，避免失败改动被下一次成功写入带落盘
+        self._last_persisted: dict[str, Any] | None = None
 
     # ── 生命周期 ──────────────────────────────────────────────────────────
 
@@ -185,17 +188,27 @@ class NekoTavernPlugin(NekoPluginBase):
             self.logger.error("%s；已禁止写入，拒绝用空库覆盖", self._persist_error)
             return
         self._store = TavernStore(raw)
+        self._last_persisted = copy.deepcopy(self._store.dump())
 
     async def _persist(self) -> None:
         if self._persist_error:
             raise StoreError(f"{self._persist_error}；本次修改未写入磁盘")
+        snapshot = copy.deepcopy(self._store.dump())
         try:
-            outcome = await self.store.set("state", self._store.dump())
+            outcome = await self.store.set("state", snapshot)
         except Exception as exc:  # noqa: BLE001
+            self._rollback_persisted()
             raise StoreError(f"写入持久化存储失败：{type(exc).__name__}: {exc}") from exc
         ok, _ = self._result(outcome)
         if not ok:
+            self._rollback_persisted()
             raise StoreError(f"写入持久化存储失败：{self._result_error(outcome)}")
+        self._last_persisted = snapshot
+
+    def _rollback_persisted(self) -> None:
+        """写盘失败后把内存回滚到上一次成功落盘的快照，保持内存与磁盘一致。"""
+        if self._last_persisted is not None:
+            self._store = TavernStore(copy.deepcopy(self._last_persisted))
 
     def _check_enabled(self) -> str | None:
         if not self._settings.get("enabled", True):
@@ -242,27 +255,33 @@ class NekoTavernPlugin(NekoPluginBase):
         return self._store.add_card(card, self._settings["max_cards"])
 
     async def _import_card(self, card_json: Any, file_path: str) -> dict[str, Any]:
-        if file_path:
-            if not os.path.isabs(file_path):
+        def _read_file(path: str) -> bytes:
+            if not os.path.isabs(path):
                 raise StoreError("file_path 必须是绝对路径；请先定位角色卡文件完整路径")
-            if not os.path.isfile(file_path):
-                raise StoreError(f"角色卡文件不存在：{file_path}")
-            size = os.path.getsize(file_path)
+            if not os.path.isfile(path):
+                raise StoreError(f"角色卡文件不存在：{path}")
+            size = os.path.getsize(path)
             if size > MAX_IMPORT_BYTES:
                 raise StoreError(
                     f"角色卡文件过大（{size} 字节），上限 {MAX_IMPORT_BYTES} 字节"
                 )
-            with open(file_path, "rb") as fh:
-                source: Any = fh.read()
+            with open(path, "rb") as fh:
+                return fh.read()
+
+        if file_path:
+            source: Any = await asyncio.to_thread(_read_file, file_path)
         elif isinstance(card_json, dict):
             source = card_json
         elif isinstance(card_json, str) and card_json.strip():
             source = card_json
         else:
             raise StoreError("card_json 与 file_path 需至少提供一个")
-        parsed = card_importer.parse_st_card(source)
-        card = model.make_card(parsed["card"], source="st_import")
-        created = self._store.add_card(card, self._settings["max_cards"])
+        try:
+            parsed = card_importer.parse_st_card(source)
+            card = model.make_card(parsed["card"], source="st_import")
+            created = self._store.add_card(card, self._settings["max_cards"])
+        except (ValueError, TypeError) as exc:
+            raise StoreError(f"角色卡字段类型异常：{exc}") from exc
         return {"card": model.brief_card(created), "meta": parsed["meta"]}
 
     # ── AI 入口：角色卡 ──────────────────────────────────────────────────
@@ -378,6 +397,21 @@ class NekoTavernPlugin(NekoPluginBase):
                 "mes_example": {"type": "string", "description": "示例对话，{{user}}/{{char}} 形式"},
                 "system_prompt": {"type": "string", "description": "附加系统提示"},
                 "tags": {"type": "array", "items": {"type": "string"}, "description": "标签"},
+                "greetings": {"type": "array", "items": {"type": "string"}, "description": "多条开场白"},
+                "worldbook": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "keys": {"type": "array", "items": {"type": "string"}},
+                            "content": {"type": "string"},
+                            "comment": {"type": "string"},
+                            "constant": {"type": "boolean"},
+                            "order": {"type": "integer"},
+                        },
+                    },
+                    "description": "世界书条目列表",
+                },
             },
             "required": ["name"],
         },
@@ -418,6 +452,7 @@ class NekoTavernPlugin(NekoPluginBase):
                 "mes_example": {"type": "string"},
                 "system_prompt": {"type": "string"},
                 "tags": {"type": "array", "items": {"type": "string"}},
+                "greetings": {"type": "array", "items": {"type": "string"}},
                 "worldbook": {"type": "array", "items": {"type": "object"}},
             },
             "required": ["card_id"],
@@ -530,7 +565,7 @@ class NekoTavernPlugin(NekoPluginBase):
         try:
             result = await self._import_card(card_json, file_path)
             await self._persist()
-        except (StoreError, card_importer.CardImportError) as exc:
+        except (StoreError, card_importer.CardImportError, ValueError, TypeError) as exc:
             return Err(SdkError(str(exc)))
         return Ok(result)
 
@@ -899,8 +934,7 @@ class NekoTavernPlugin(NekoPluginBase):
             link = links[card_id]
         elif self._store.active_card_id() and links.get(self._store.active_card_id()):
             link = links[self._store.active_card_id()]
-        elif links:
-            link = next(iter(links.values()))
+        # 没有对应映射时进选剧页，不回退到任意一张卡的剧本，避免跳错角色剧情。
         story_id = str((link or {}).get("story_id") or "").strip()
         return f"/theater?story_id={story_id}" if story_id else "/theater"
 
@@ -947,10 +981,11 @@ class NekoTavernPlugin(NekoPluginBase):
             "type": "object",
             "properties": {
                 "card_id": {"type": "string", "description": "角色卡 id，留空取当前激活角色"},
+                "force": {"type": "boolean", "description": "重新送入：先删除既有剧本，再按最新角色卡重新导入"},
             },
         },
     )
-    async def send_to_theater(self, card_id: str = "", **_):
+    async def send_to_theater(self, card_id: str = "", force: bool = False, **_):
         blocked = self._check_writable()
         if blocked:
             return Err(SdkError(blocked))
@@ -979,6 +1014,15 @@ class NekoTavernPlugin(NekoPluginBase):
             return Err(SdkError(str(exc)))
 
         reused = story is not None
+        if force and story is not None:
+            # 重新送入：先删除既有剧本，再按最新角色卡重新导入，避免旧剧本残留。
+            try:
+                await asyncio.to_thread(self._theater.delete_package, story_id)
+            except theater_client.TheaterClientError as exc:
+                return Err(SdkError(f"删除旧剧场剧本失败：{exc}"))
+            story = None
+            reused = False
+
         if story is None:
             try:
                 result = await asyncio.to_thread(self._theater.import_package, package)
@@ -1079,11 +1123,19 @@ class NekoTavernPlugin(NekoPluginBase):
             return Err(SdkError("摘要内容不能为空"))
         try:
             target = self._get_active_id(card_id)
-            self._store.set_summary(target, summary)
+            card = self._store.get_card(target)
+            existing = str((card.get("session") or {}).get("summary") or "").strip()
+            new = model.sanitize_text(summary, model.MAX_DESCRIPTION)
+            if existing and new and existing != new:
+                merged = f"{existing}\n{new}"
+            else:
+                merged = new or existing
+            merged = model.sanitize_text(merged, model.MAX_DESCRIPTION)
+            sess = self._store.set_summary(target, merged)
             await self._persist()
         except StoreError as exc:
             return Err(SdkError(str(exc)))
-        return Ok({"saved": True})
+        return Ok({"saved": True, "session": sess})
 
     # ── UI 面板 ───────────────────────────────────────────────────────────
 
@@ -1171,7 +1223,7 @@ class NekoTavernPlugin(NekoPluginBase):
             result = await self._import_card(card_json, file_path)
             self._store.activate(result["card"]["id"])
             await self._persist()
-        except (StoreError, card_importer.CardImportError) as exc:
+        except (StoreError, card_importer.CardImportError, ValueError, TypeError) as exc:
             return Err(SdkError(str(exc)))
         return Ok(result)
 

@@ -168,3 +168,26 @@ def test_theater_links_upsert_and_repair() -> None:
     # 损坏的 theater_links 容错为空 dict，不影响卡组
     repaired = TavernStore({"cards": [], "snippets": [], "theater_links": "broken"})
     assert repaired.theater_links() == {}
+
+
+def test_repair_filters_non_dict_notes() -> None:
+    raw = {
+        "cards": [
+            {
+                "id": "n1",
+                "name": "汐",
+                "session": {
+                    "affection": 10,
+                    "summary": "",
+                    "notes": [{"id": "ok", "text": "正常备注"}, "junk", 42, None],
+                },
+            }
+        ],
+        "snippets": [],
+    }
+    store = TavernStore(raw)
+    notes = store.get_card("n1")["session"]["notes"]
+    assert notes == [{"id": "ok", "text": "正常备注"}]
+    # 过滤后删除正常备注不应因非 dict 元素崩溃
+    store.delete_note("n1", "ok")
+    assert store.get_card("n1")["session"]["notes"] == []

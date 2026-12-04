@@ -12,8 +12,10 @@ CSRF 放行规则（对照宿主 ``_validate_local_mutation_request``）：
 from __future__ import annotations
 
 import json
+import os
 import ssl
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any
 
@@ -28,8 +30,10 @@ class TheaterClientError(Exception):
 class TheaterClient:
     """对 theater-numeric 既有接口的薄封装。"""
 
-    def __init__(self, base_url: str = DEFAULT_BASE_URL, timeout: float = 15.0) -> None:
-        self._base = base_url.rstrip("/")
+    def __init__(self, base_url: str | None = None, timeout: float = 15.0) -> None:
+        self._base = (
+            base_url or os.environ.get("NEKO_THEATER_BASE_URL") or DEFAULT_BASE_URL
+        ).rstrip("/")
         self._timeout = timeout
         self._token: str | None = None
         # 回环地址不走系统代理；显式空 ProxyHandler 绕过 getproxies()。
@@ -60,6 +64,7 @@ class TheaterClient:
         method: str,
         path: str,
         payload: dict[str, Any] | None = None,
+        csrf_retried: bool = False,
     ) -> dict[str, Any]:
         url = self._base + path
         headers: dict[str, str] = {"Accept": "application/json"}
@@ -78,6 +83,10 @@ class TheaterClient:
             with self._opener.open(req, timeout=self._timeout) as resp:
                 body = resp.read()
         except urllib.error.HTTPError as exc:
+            # 宿主重启后进程级 CSRF token 会失效：写请求遇 403 清缓存重取，最多重试一次。
+            if exc.code == 403 and method != "GET" and not csrf_retried:
+                self._token = None
+                return self._request(method, path, payload, csrf_retried=True)
             detail = ""
             try:
                 body = exc.read()
@@ -111,7 +120,7 @@ class TheaterClient:
         return self._request("POST", "/api/theater-numeric/packages/import", package)
 
     def delete_package(self, story_id: str) -> dict[str, Any]:
-        path = f"/api/theater-numeric/packages/{story_id}"
+        path = f"/api/theater-numeric/packages/{urllib.parse.quote(str(story_id), safe='')}"
         return self._request("DELETE", path)
 
     # ── 会话 ──────────────────────────────────────────────────────────────
@@ -182,11 +191,13 @@ class TheaterClient:
 
     def get_active(self, story_id: str) -> dict[str, Any]:
         return self._request(
-            "GET", f"/api/theater-numeric/session/active?story_id={story_id}"
+            "GET",
+            f"/api/theater-numeric/session/active?story_id={urllib.parse.quote(str(story_id), safe='')}",
         )
 
     def get_session(self, session_id: str, story_id: str) -> dict[str, Any]:
         return self._request(
             "GET",
-            f"/api/theater-numeric/session/{session_id}?story_id={story_id}",
+            f"/api/theater-numeric/session/{urllib.parse.quote(str(session_id), safe='')}"
+            f"?story_id={urllib.parse.quote(str(story_id), safe='')}",
         )

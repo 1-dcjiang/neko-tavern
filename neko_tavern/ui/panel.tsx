@@ -137,7 +137,12 @@ const tabBtnActive = {
 }
 
 function fallbackAction(id: string): HostedAction {
-  return { id, call: async () => {} } as HostedAction
+  return {
+    id,
+    call: async () => {
+      throw new Error("操作未注册，请重载插件后重试")
+    },
+  } as HostedAction
 }
 
 export default function Panel(props: PluginSurfaceProps<State>) {
@@ -194,11 +199,13 @@ export default function Panel(props: PluginSurfaceProps<State>) {
     setTagsText((active.tags ?? []).join(", "))
   }
 
-  // 会话档案表单
+  // 会话档案表单：好感度 / 摘要按当前角色 id 分 key，切卡后各自回到该卡初始值，避免串卡
   const [noteText, setNoteText] = useLocalState("f_note", () => "")
   const [noteTag, setNoteTag] = useLocalState("f_notetag", () => "")
-  const [affection, setAffection] = useLocalState("f_aff", () => Number(active?.session?.affection ?? 0))
-  const [summary, setSummary] = useLocalState("f_summary", () => active?.session?.summary ?? "")
+  const affKey = active?.id ? `f_aff_${active.id}` : "f_aff"
+  const summaryKey = active?.id ? `f_summary_${active.id}` : "f_summary"
+  const [affection, setAffection] = useLocalState(affKey, () => Number(active?.session?.affection ?? 0))
+  const [summary, setSummary] = useLocalState(summaryKey, () => active?.session?.summary ?? "")
 
   // 话术表单
   const [snLabel, setSnLabel] = useLocalState("f_snlabel", () => "")
@@ -250,7 +257,10 @@ export default function Panel(props: PluginSurfaceProps<State>) {
 
   const loadTheaterStories = async () => {
     setTheaterMsg("")
-    if (!theaterStoriesAct) return
+    if (!theaterStoriesAct) {
+      setTheaterMsg("操作未注册，请重载插件后重试")
+      return
+    }
     try {
       const res = await theaterStoriesAct.call({})
       const stories = res?.value?.stories ?? res?.stories ?? []
@@ -260,16 +270,21 @@ export default function Panel(props: PluginSurfaceProps<State>) {
     }
   }
 
-  const sendActiveCardToTheater = async () => {
+  const sendActiveCardToTheater = async (force: boolean = false) => {
     setTheaterMsg("")
-    if (!sendToTheater) return
+    if (!sendToTheater) {
+      setTheaterMsg("操作未注册，请重载插件后重试")
+      return
+    }
     try {
-      const res = await sendToTheater.call({ card_id: active?.id ?? "" })
+      const res = await sendToTheater.call({ card_id: active?.id ?? "", force })
       const reused = res?.value?.reused ?? res?.reused ?? false
       setTheaterMsg(
-        reused
-          ? "该角色已在小剧场中，已复用现有剧本。"
-          : "已送入小剧场；到本体小剧场入口即可进入演绎。",
+        force
+          ? "已按最新角色卡重新送入小剧场。"
+          : reused
+            ? "该角色已在小剧场中，已复用现有剧本；如需同步最新设定请点「重新送入」。"
+            : "已送入小剧场；到本体小剧场入口即可进入演绎。",
       )
       await loadTheaterStories()
     } catch (err) {
@@ -279,7 +294,10 @@ export default function Panel(props: PluginSurfaceProps<State>) {
 
   const rememberTheaterSummary = async () => {
     setTheaterMsg("")
-    if (!rememberSummaryAct) return
+    if (!rememberSummaryAct) {
+      setTheaterMsg("操作未注册，请重载插件后重试")
+      return
+    }
     const summary = theaterSummary.trim()
     if (!summary) {
       setTheaterMsg("摘要内容不能为空")
@@ -334,6 +352,7 @@ export default function Panel(props: PluginSurfaceProps<State>) {
                       <ActionButton
                         action={deleteCard ?? fallbackAction("delete_card_ui")}
                         values={{ card_id: c.id, confirmed: true }}
+                        confirm={cfgConfirm ? `删除「${c.name}」及其会话档案？此操作不可撤销。` : undefined}
                       >
                         删除
                       </ActionButton>
@@ -395,6 +414,13 @@ export default function Panel(props: PluginSurfaceProps<State>) {
                 action={saveCard ?? fallbackAction("save_card")}
                 values={cardPayload}
                 tone="primary"
+                onResult={(res: any) => {
+                  const c = res?.value?.card ?? res?.card
+                  if (c?.id) {
+                    setLoadedFor(c.id)
+                    if (c.name) setName(c.name)
+                  }
+                }}
               >
                 {loadedFor ? "保存修改" : "新建并设为当前角色"}
               </ActionButton>
@@ -402,6 +428,8 @@ export default function Panel(props: PluginSurfaceProps<State>) {
                 <ActionButton
                   action={deleteCard ?? fallbackAction("delete_card_ui")}
                   values={{ card_id: loadedFor, confirmed: true }}
+                  confirm={cfgConfirm ? `删除「${name || "(未命名)"}」及其会话档案？此操作不可撤销。` : undefined}
+                  onResult={() => clearForm()}
                 >
                   删除这张卡
                 </ActionButton>
@@ -484,6 +512,7 @@ export default function Panel(props: PluginSurfaceProps<State>) {
                     <ActionButton
                       action={deleteNote ?? fallbackAction("delete_note_ui")}
                       values={{ note_id: n.id, card_id: active.id, confirmed: true }}
+                      confirm={cfgConfirm ? "删除这条备注？此操作不可撤销。" : undefined}
                     >
                       删除备注
                     </ActionButton>
@@ -529,6 +558,7 @@ export default function Panel(props: PluginSurfaceProps<State>) {
                   <ActionButton
                     action={deleteSnippet ?? fallbackAction("delete_snippet_ui")}
                     values={{ snippet_id: s.id, confirmed: true }}
+                    confirm={cfgConfirm ? "删除这条话术？此操作不可撤销。" : undefined}
                   >
                     删除话术
                   </ActionButton>
@@ -549,13 +579,22 @@ export default function Panel(props: PluginSurfaceProps<State>) {
               {state.theater_url && (
                 <FileDownload href={state.theater_url} label="进入小剧场" tone="primary" />
               )}
-              <ActionButton
-                action={sendToTheater ?? fallbackAction("send_to_theater")}
-                values={{ card_id: active?.id ?? "" }}
-                tone="primary"
-              >
-                送入小剧场
-              </ActionButton>
+              <Inline gap={2} wrap>
+                <ActionButton
+                  action={sendToTheater ?? fallbackAction("send_to_theater")}
+                  values={{ card_id: active?.id ?? "" }}
+                  tone="primary"
+                >
+                  送入小剧场
+                </ActionButton>
+                <button
+                  type="button"
+                  style={secondaryBtn}
+                  onClick={() => sendActiveCardToTheater(true)}
+                >
+                  重新送入（同步最新设定）
+                </button>
+              </Inline>
               <Divider />
               <Field label="演绎后关系摘要（存回私有档案，不进本体记忆）">
                 <Textarea value={theaterSummary} onChange={(v: string) => setTheaterSummary(v)} />

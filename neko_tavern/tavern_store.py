@@ -33,8 +33,10 @@ def _ensure_card_shape(card: Any, seen_ids: set[str]) -> dict[str, Any] | None:
     session = card.get("session")
     if not isinstance(session, dict):
         session = model._empty_session()
-    if not isinstance(session.get("notes"), list):
-        session["notes"] = [n for n in (session.get("notes") or []) if isinstance(n, dict)]
+    raw_notes = session.get("notes")
+    if not isinstance(raw_notes, list):
+        raw_notes = []
+    session["notes"] = [n for n in raw_notes if isinstance(n, dict)]
     session["affection"] = model.clamp_affection(session.get("affection", 0))
     session.setdefault("summary", "")
     session.setdefault("updated_at", model.now_ts())

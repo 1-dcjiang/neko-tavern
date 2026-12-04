@@ -532,6 +532,7 @@ class FakeTheater:
         self._import_package = import_package
         self.base_url = "http://127.0.0.1:48911"
         self.import_calls = 0
+        self.delete_calls = 0
 
     def list_stories(self):
         return {"ok": True, "stories": list(self._stories)}
@@ -541,6 +542,11 @@ class FakeTheater:
         if self._import_error:
             raise self._import_error
         return self._import_package
+
+    def delete_package(self, story_id):
+        self.delete_calls += 1
+        self._stories = [s for s in self._stories if s["story_id"] != story_id]
+        return {"ok": True}
 
 
 def _activate_card(plugin: NekoTavernPlugin, name: str) -> str:
@@ -646,3 +652,50 @@ def test_open_theater_action_target_carries_story_id() -> None:
 
     act = plugin.list_actions[0]
     assert act["target"] == f"http://127.0.0.1:48911/theater?story_id={story_id}"
+
+
+def test_send_to_theater_force_reimports_after_delete() -> None:
+    """force=True：已有剧本先删除，再按最新角色卡重新导入，不同步旧剧本。"""
+    plugin = _make_plugin()
+    _run(plugin.on_startup())
+    card_id = _activate_card(plugin, "露娜")
+    story_id = f"tv_{card_id}"[:128]
+
+    fake = FakeTheater(
+        stories=[{"story_id": story_id, "title": "露娜"}],
+        import_package={"ok": True, "package": {"story_id": story_id, "title": "露娜"}},
+    )
+    plugin._theater = fake
+    res = _run(plugin.send_to_theater(force=True))
+
+    assert res.ok is True
+    assert res.value["reused"] is False
+    assert fake.delete_calls == 1
+    assert fake.import_calls == 1
+
+
+def test_remember_theater_summary_appends_instead_of_overwriting() -> None:
+    """剧场关系摘要追加到现有手写摘要后，不整段覆盖。"""
+    plugin = _make_plugin()
+    _run(plugin.on_startup())
+    created = _run(plugin.create_card(name="露娜"))
+    card_id = created.value["card"]["id"]
+
+    _run(plugin.set_session_summary(summary="初遇于学院，互有好感。", card_id=card_id))
+    saved = _run(plugin.remember_theater_summary(card_id=card_id, summary="第二阶段：并肩作战。"))
+    assert saved.ok is True
+    sess = _run(plugin.list_session_notes(card_id=card_id))
+    summary = sess.value["session"]["summary"]
+    assert "初遇于学院，互有好感。" in summary
+    assert "第二阶段：并肩作战。" in summary
+
+
+def test_failed_write_rolls_back_memory_to_last_persisted() -> None:
+    """写盘失败后内存回滚到上一次成功落盘快照，失败改动不被下一次成功写入带落盘。"""
+    store = FakeStore(fail_writes=True)
+    plugin = _make_plugin(store)
+    _run(plugin.on_startup())
+    result = _run(plugin.create_card(name="露娜"))
+    assert result.ok is False
+    # 内存已回滚：失败的新建没有残留在内存库
+    assert _run(plugin.list_cards()).value["count"] == 0

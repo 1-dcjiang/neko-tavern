@@ -11,7 +11,7 @@ N.E.K.O 原生 Python 插件：在 N.E.K.O 里管理酒馆风格的**角色卡**
 - **人设装配**：按「描述 → 性格 → 场景 → 常驻世界书条目 →（可选）示例对话」拼成人设文本，供模型采用角色口吻。
 - **快捷话术**：可挂到指定角色卡，也可作为全局话术；删卡时绑定话术降级为全局，不丢内容。
 - **导入酒馆卡**：支持 SillyTavern V1 扁平卡、V2/V3 `data` 包裹卡（含内嵌世界书，禁用条目自动跳过），JSON 文本或 PNG `chara` 内嵌卡；不兼容字段记入 `meta.skipped_fields`，不报错。
-- **面板**：角色卡 / 会话档案 / 话术 / 设置四个标签页。
+- **面板**：角色卡 / 会话档案 / 话术 / 小剧场 / 设置五个标签页。
 - **持久化**：角色卡、档案、话术存于插件私有 `store`，启动时容错修复损坏条目与失效引用；设置存于 `config`，刷新后保留。
 - **国际化**：入口名 / 描述与动作标签经 `tr()` 接 zh-CN / en 字典，并由一致性脚本校验键集合与引用完整；面板静态文案目前为中文。
 
@@ -24,6 +24,8 @@ neko-tavern/
 │   ├── tavern_model.py             # 领域模型与纯逻辑（定界 / 人设装配 / 搜索）
 │   ├── tavern_store.py              # 纯 dict CRUD 仓库层
 │   ├── card_importer.py            # ST V1/V2/V3 JSON / PNG 解析映射
+│   ├── theater_pack.py             # ST 卡 → Numeric v2.2 剧本包纯逻辑装配
+│   ├── theater_client.py            # theater-numeric 既有接口 HTTP/CSRF 客户端
 │   ├── plugin.toml                 # 插件清单
 │   ├── config.example.toml         # 首次启动配置示例
 │   ├── i18n/
@@ -39,7 +41,11 @@ neko-tavern/
 │   ├── test_model.py                # 领域模型纯逻辑
 │   ├── test_store.py                # 仓库层 CRUD / 上限 / 解绑
 │   ├── test_importer.py             # ST 卡组导入（JSON / PNG）
+│   ├── test_theater_pack.py         # v2.2 剧本包契约与映射
 │   └── test_smoke.py                # 插件层链路与面板动作
+├── scripts/
+│   ├── check_consistency.py         # 清单 / 装饰器契约 / i18n 键一致性校验
+│   └── package_source.py            # 源码打包
 ├── pyproject.toml                  # pytest 配置（无第三方运行时依赖）
 ├── ruff.toml
 ├── .github/workflows/
