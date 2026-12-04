@@ -1,0 +1,6 @@
+{
+  "nekoPlugin.repoRoot": "${workspaceFolder}",
+  "python.analysis.extraPaths": [
+    "${workspaceFolder}/neko_tavern"
+  ]
+}

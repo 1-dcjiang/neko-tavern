@@ -9,6 +9,7 @@ import {
   Switch,
   Input,
   Textarea,
+  Select,
   StatCard,
   ActionButton,
   Field,
@@ -204,27 +205,33 @@ export default function Panel(props: PluginSurfaceProps<State>) {
   // 改动后，渲染值回落当前卡档案；而备注增删、好感度更新等不相关操作不会误伤未保存的摘要草稿。
   const serverAffection = Number(active?.session?.affection ?? 0)
   const serverSummary = active?.session?.summary ?? ""
-  const [noteText, setNoteText] = useLocalState("f_note", () => "")
-  const [noteTag, setNoteTag] = useLocalState("f_notetag", () => "")
+  const activeKey = active?.id ?? ""
+  // 备注与剧场摘要没有可比对的服务端值，只绑定角色 id：切卡后渲染值为空，不会把 A 卡的草稿写进 B 卡。
+  const [noteDraft, setNoteDraft] = useLocalState("f_note_draft", () => ({ cardId: activeKey, text: "", tag: "" }))
+  // 好感度草稿按字符串承载：数字输入框输入「-」的中间态是空串，转成 0 回填会把负号吃掉。
   const [affDraft, setAffDraft] = useLocalState("f_aff_draft", () => ({
-    cardId: active?.id ?? "",
-    value: serverAffection,
+    cardId: activeKey,
+    value: String(serverAffection),
     base: serverAffection,
   }))
   const [sumDraft, setSumDraft] = useLocalState("f_sum_draft", () => ({
-    cardId: active?.id ?? "",
+    cardId: activeKey,
     value: serverSummary,
     base: serverSummary,
   }))
 
-  const affStale = affDraft.cardId !== (active?.id ?? "") || affDraft.base !== serverAffection
-  const sumStale = sumDraft.cardId !== (active?.id ?? "") || sumDraft.base !== serverSummary
-  const affection = affStale ? serverAffection : affDraft.value
+  const affStale = affDraft.cardId !== activeKey || affDraft.base !== serverAffection
+  const sumStale = sumDraft.cardId !== activeKey || sumDraft.base !== serverSummary
+  const affectionText = affStale ? String(serverAffection) : affDraft.value
   const summary = sumStale ? serverSummary : sumDraft.value
-  const setAffection = (v: number) =>
-    setAffDraft(() => ({ cardId: active?.id ?? "", value: v, base: serverAffection }))
+  const noteText = noteDraft.cardId === activeKey ? noteDraft.text : ""
+  const noteTag = noteDraft.cardId === activeKey ? noteDraft.tag : ""
+  const setAffection = (v: string) =>
+    setAffDraft(() => ({ cardId: activeKey, value: v, base: serverAffection }))
   const setSummary = (v: string) =>
-    setSumDraft(() => ({ cardId: active?.id ?? "", value: v, base: serverSummary }))
+    setSumDraft(() => ({ cardId: activeKey, value: v, base: serverSummary }))
+  const setNoteText = (v: string) => setNoteDraft(() => ({ cardId: activeKey, text: v, tag: noteTag }))
+  const setNoteTag = (v: string) => setNoteDraft(() => ({ cardId: activeKey, text: noteText, tag: v }))
 
   // 话术表单
   const [snLabel, setSnLabel] = useLocalState("f_snlabel", () => "")
@@ -234,11 +241,24 @@ export default function Panel(props: PluginSurfaceProps<State>) {
   // 设置表单
   const [cfgEnabled, setCfgEnabled] = useLocalState("c_enabled", () => state.config?.enabled ?? true)
   const [cfgConfirm, setCfgConfirm] = useLocalState("c_confirm", () => state.config?.confirm_destructive ?? true)
+  // 破坏性操作是否弹窗以已保存设置为准：设置页拨动开关但未点保存时，本地 cfgConfirm 与后端闸口不一致，
+  // 会出现「面板不弹窗、后端拒绝执行」或「面板弹了窗、后端其实没开确认」的错位。
+  const serverConfirm = state.config?.confirm_destructive ?? true
   const [cfgWorld, setCfgWorld] = useLocalState("c_world", () => state.config?.include_worldbook_in_persona ?? true)
   const [cfgExample, setCfgExample] = useLocalState("c_example", () => state.config?.include_example_in_persona ?? false)
   const [theaterStories, setTheaterStories] = useLocalState("th_stories", () => [] as TheaterStory[])
   const [theaterMsg, setTheaterMsg] = useLocalState("th_msg", () => "")
-  const [theaterSummary, setTheaterSummary] = useLocalState("th_summary", () => "")
+  const [theaterSummaryDraft, setTheaterSummaryDraft] = useLocalState("th_summary", () => ({ cardId: activeKey, value: "" }))
+  const theaterSummary = theaterSummaryDraft.cardId === activeKey ? theaterSummaryDraft.value : ""
+  const [theaterPickedId, setTheaterPickedId] = useLocalState("th_picked", () => active?.id ?? "")
+  // 面板主动切卡（设为当前 / 删除当前卡）时丢弃旧卡草稿：草稿绑定的 cardId 置空，
+  // 之后无论切到哪张卡都回落服务端值，避免切回原卡时旧草稿「复活」被误保存。
+  const resetSessionDrafts = () => {
+    setAffDraft(() => ({ cardId: "", value: String(serverAffection), base: serverAffection }))
+    setSumDraft(() => ({ cardId: "", value: serverSummary, base: serverSummary }))
+    setNoteDraft(() => ({ cardId: "", text: "", tag: "" }))
+    setTheaterSummaryDraft(() => ({ cardId: "", value: "" }))
+  }
 
   const saveCard = findAction("save_card")
   const importCard = findAction("import_card")
@@ -276,6 +296,12 @@ export default function Panel(props: PluginSurfaceProps<State>) {
     return state.cards.find((c) => c.id === id)?.name ?? id
   }
 
+  // 送入剧场的目标角色卡：面板内显式选择；所选卡不存在（已删除/换卡）时回退当前激活角色。
+  const theaterOptions = (state.cards ?? []).map((c) => ({ value: c.id, label: c.name }))
+  const theaterTargetId = theaterOptions.some((o) => o.value === theaterPickedId)
+    ? theaterPickedId
+    : (active?.id ?? "")
+
   const loadTheaterStories = async () => {
     setTheaterMsg("")
     if (!theaterStoriesAct) {
@@ -304,7 +330,7 @@ export default function Panel(props: PluginSurfaceProps<State>) {
     }
     try {
       await rememberSummaryAct.call({ card_id: active?.id ?? "", summary })
-      setTheaterSummary("")
+      setTheaterSummaryDraft(() => ({ cardId: activeKey, value: "" }))
       setTheaterMsg("关系摘要已保存到私有档案。")
     } catch (err) {
       setTheaterMsg(err instanceof Error ? err.message : "保存摘要失败")
@@ -345,13 +371,23 @@ export default function Panel(props: PluginSurfaceProps<State>) {
                       <ActionButton
                         action={activateCard ?? fallbackAction("activate_card_ui")}
                         values={{ card_id: c.id }}
+                        // 只在当前角色真的变化时丢弃草稿；重复点「当前角色」不动未保存内容
+                        onResult={() => {
+                          if (c.id !== state.active_card_id) resetSessionDrafts()
+                        }}
                       >
                         {state.active_card_id === c.id ? "当前角色" : "设为当前"}
                       </ActionButton>
                       <ActionButton
                         action={deleteCard ?? fallbackAction("delete_card_ui")}
                         values={{ card_id: c.id, confirmed: true }}
-                        confirm={cfgConfirm ? `删除「${c.name}」及其会话档案？此操作不可撤销。` : undefined}
+                        onResult={() => {
+                          // 删掉的正是表单正在编辑的卡：清空表单，否则「保存修改」会报角色卡不存在。
+                          if (loadedFor === c.id) clearForm()
+                          // 删掉当前角色会自动切到别的卡：会话档案草稿随之丢弃，避免切回时复活
+                          if (c.id === state.active_card_id) resetSessionDrafts()
+                        }}
+                        confirm={serverConfirm ? `删除「${c.name}」及其会话档案？此操作不可撤销。` : undefined}
                       >
                         删除
                       </ActionButton>
@@ -436,7 +472,7 @@ export default function Panel(props: PluginSurfaceProps<State>) {
                 <ActionButton
                   action={deleteCard ?? fallbackAction("delete_card_ui")}
                   values={{ card_id: loadedFor, confirmed: true }}
-                  confirm={cfgConfirm ? `删除「${name || "(未命名)"}」及其会话档案？此操作不可撤销。` : undefined}
+                  confirm={serverConfirm ? `删除「${name || "(未命名)"}」及其会话档案？此操作不可撤销。` : undefined}
                   onResult={() => clearForm()}
                 >
                   删除这张卡
@@ -472,18 +508,11 @@ export default function Panel(props: PluginSurfaceProps<State>) {
                 <StatCard label="世界书条目" value={(active.worldbook ?? []).length} />
               </Grid>
               <Field label="好感度（-100 ~ 100）">
-                <Input
-                  type="number"
-                  value={affection}
-                  onChange={(v: number) => setAffection(Number(v))}
-                  min={-100}
-                  max={100}
-                  step={1}
-                />
+                <Input value={affectionText} onChange={(v: string) => setAffection(v)} />
               </Field>
               <ActionButton
                 action={setAffectionAct ?? fallbackAction("set_affection_ui")}
-                values={{ value: Number(affection) || 0, card_id: active.id }}
+                values={{ value: Number(affectionText) || 0, card_id: active.id }}
               >
                 更新好感度
               </ActionButton>
@@ -520,7 +549,7 @@ export default function Panel(props: PluginSurfaceProps<State>) {
                     <ActionButton
                       action={deleteNote ?? fallbackAction("delete_note_ui")}
                       values={{ note_id: n.id, card_id: active.id, confirmed: true }}
-                      confirm={cfgConfirm ? "删除这条备注？此操作不可撤销。" : undefined}
+                      confirm={serverConfirm ? "删除这条备注？此操作不可撤销。" : undefined}
                     >
                       删除备注
                     </ActionButton>
@@ -566,7 +595,7 @@ export default function Panel(props: PluginSurfaceProps<State>) {
                   <ActionButton
                     action={deleteSnippet ?? fallbackAction("delete_snippet_ui")}
                     values={{ snippet_id: s.id, confirmed: true }}
-                    confirm={cfgConfirm ? "删除这条话术？此操作不可撤销。" : undefined}
+                    confirm={serverConfirm ? "删除这条话术？此操作不可撤销。" : undefined}
                   >
                     删除话术
                   </ActionButton>
@@ -581,8 +610,15 @@ export default function Panel(props: PluginSurfaceProps<State>) {
         <Grid>
           <Card title="送入小剧场">
             <Stack>
+              <Field label="要送入小剧场的角色卡">
+                <Select
+                  value={theaterTargetId}
+                  onChange={(v: string) => setTheaterPickedId(v)}
+                  options={theaterOptions}
+                />
+              </Field>
               <Text color="muted">
-                把当前角色卡转为原生小剧场剧本并导入；演绎流程、会话历史与记忆隔离由剧场原生引擎保证，不写入宿主本体记忆。
+                把所选角色卡转为原生小剧场剧本并导入；演绎流程、会话历史与记忆隔离由剧场原生引擎保证，不写入宿主本体记忆。
               </Text>
               {state.theater_url && (
                 <FileDownload href={state.theater_url} label="进入小剧场" tone="primary" />
@@ -590,7 +626,7 @@ export default function Panel(props: PluginSurfaceProps<State>) {
               <Inline gap={2} wrap>
                 <ActionButton
                   action={sendToTheater ?? fallbackAction("send_to_theater")}
-                  values={{ card_id: active?.id ?? "" }}
+                  values={{ card_id: theaterTargetId }}
                   tone="primary"
                   onResult={() => loadTheaterStories()}
                 >
@@ -598,9 +634,9 @@ export default function Panel(props: PluginSurfaceProps<State>) {
                 </ActionButton>
                 <ActionButton
                   action={sendToTheater ?? fallbackAction("send_to_theater")}
-                  values={{ card_id: active?.id ?? "", force: true, confirmed: true }}
-                  confirm={cfgConfirm
-                    ? "重新送入会先删除该剧本及其全部会话、回执与归档，再按最新角色卡导入；游玩记录不可恢复。确定继续？"
+                  values={{ card_id: theaterTargetId, force: true, confirmed: true }}
+                  confirm={serverConfirm
+                    ? "重新送入会先删除该剧本及其全部会话、回执与归档，再按最新角色卡导入；游玩记录不可恢复，若随后导入失败，已删除的旧剧本也不会恢复。确定继续？"
                     : undefined}
                   onResult={() => loadTheaterStories()}
                 >
@@ -609,7 +645,10 @@ export default function Panel(props: PluginSurfaceProps<State>) {
               </Inline>
               <Divider />
               <Field label="演绎后关系摘要（存回私有档案，不进本体记忆）">
-                <Textarea value={theaterSummary} onChange={(v: string) => setTheaterSummary(v)} />
+                <Textarea
+                  value={theaterSummary}
+                  onChange={(v: string) => setTheaterSummaryDraft(() => ({ cardId: activeKey, value: v }))}
+                />
               </Field>
               <Inline gap={2} wrap>
                 <button type="button" style={secondaryBtn} onClick={rememberTheaterSummary}>

@@ -159,7 +159,21 @@ def parse_st_card(source: str | bytes | dict[str, Any]) -> dict[str, Any]:
             raw_bytes = chunks.get("ccv3") or chunks.get("chara") or chunks.get("chara_char")
             if raw_bytes is None:
                 raise CardImportError("PNG 中未找到 chara / ccv3 角色卡数据")
-            raw = _decode_chara(raw_bytes)
+            # 逐个候选块解码：V3 规范的 PNG 会同时写入 ccv3 与向下兼容的 chara 副本，
+            # 某个块损坏（截断 / 非 base64）时回退到下一个块，而不是整张卡导入失败。
+            raw: dict[str, Any] | None = None
+            last_error: CardImportError | None = None
+            for key in ("ccv3", "chara", "chara_char"):
+                candidate = chunks.get(key)
+                if candidate is None:
+                    continue
+                try:
+                    raw = _decode_chara(candidate)
+                    break
+                except CardImportError as exc:
+                    last_error = exc
+            if raw is None:
+                raise last_error or CardImportError("PNG 中未找到 chara / ccv3 角色卡数据")
         else:
             try:
                 # utf-8-sig：Windows 记事本等工具保存的 JSON 常带 BOM，strict utf-8 解码会把 BOM 当成非法前导字符

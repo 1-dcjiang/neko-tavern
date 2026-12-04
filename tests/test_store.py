@@ -187,10 +187,44 @@ def test_repair_filters_non_dict_notes() -> None:
     }
     store = TavernStore(raw)
     notes = store.get_card("n1")["session"]["notes"]
-    assert notes == [{"id": "ok", "text": "正常备注"}]
+    assert [n["id"] for n in notes] == ["ok"]
+    assert notes[0]["text"] == "正常备注"
     # 过滤后删除正常备注不应因非 dict 元素崩溃
     store.delete_note("n1", "ok")
     assert store.get_card("n1")["session"]["notes"] == []
+
+
+def test_repair_normalizes_note_fields_and_summary_type() -> None:
+    """备注缺 id / text 非字符串 / tag 非法、summary 被手改成数字：加载时归一成可渲染、可删除的形状。"""
+    raw = {
+        "cards": [
+            {
+                "id": "n1",
+                "name": "汐",
+                "session": {
+                    "affection": 0,
+                    "summary": 123,
+                    "notes": [
+                        {"text": "缺 id"},
+                        {"id": "n2", "text": ["列表"], "tag": "bad tag!", "pinned": "yes", "created_at": "x"},
+                        "junk",
+                    ],
+                },
+            }
+        ],
+        "snippets": [],
+    }
+    store = TavernStore(raw)
+    session = store.get_card("n1")["session"]
+    assert session["summary"] == ""
+    notes = session["notes"]
+    assert len(notes) == 2
+    assert notes[0]["id"] and notes[0]["text"] == "缺 id"
+    assert notes[1]["id"] == "n2" and notes[1]["text"] == "['列表']"
+    assert notes[1]["tag"] == "" and notes[1]["pinned"] is True
+    assert isinstance(notes[1]["created_at"], int)
+    store.delete_note("n1", notes[0]["id"])
+    assert [n["id"] for n in store.get_card("n1")["session"]["notes"]] == ["n2"]
 
 
 def test_repair_filters_non_scalar_list_elements() -> None:

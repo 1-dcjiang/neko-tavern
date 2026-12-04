@@ -175,6 +175,15 @@ def test_tags_accept_other_scripts_and_nfc_normalization() -> None:
         assert model.sanitize_tag(bad) == "", bad
 
 
+def test_tags_keep_combining_marks_in_abugida_scripts() -> None:
+    """泰文 / 天城文的元音符号是组合标记（Unicode M*）：``\\w`` 不含它们，旧正则会切断或截短标签。"""
+    for tag in ("กีฬา", "ความรัก", "कथा", "मीना"):
+        assert model.sanitize_tag(tag) == tag, tag
+    assert model.normalize_tags("กีฬา") == ["กีฬา"]
+    # 组合重音单独成字仍拒绝不了（M* 放行），但纯标记串没有意义，这里只保证不会崩
+    assert isinstance(model.sanitize_tag("\u0301"), str)
+
+
 def test_normalize_tags_splits_list_items_on_separators() -> None:
     """列表元素内部的中英文逗号 / 分号 / 顿号也会切分，不再整条被白名单丢弃。"""
     assert model.normalize_tags(["猫，傲娇", "夜; 星", "a、b", "猫"]) == ["猫", "傲娇", "夜", "星", "a", "b"]

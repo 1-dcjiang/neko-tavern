@@ -107,7 +107,7 @@ ST 卡 → v2.2 包映射：
 
 剧场入口（仅面板动作，不挂 `@llm_tool`）：
 
-- `send_to_theater`：取当前卡 → 转包 → import → upsert 映射 → 持久化。
+- `send_to_theater`：按 `card_id` 取卡（留空取当前激活角色）→ 转包 → import → upsert 映射 → 持久化；面板小剧场页提供角色卡下拉选择目标。
 - `theater_stories`：合并 installed + memory 剧本摘要，反向读取既有剧本与角色身份（只读）。
 - `remember_theater_summary`：把演绎后的公开关系摘要存回插件私有档案，不进本体日常记忆。
 

@@ -56,6 +56,14 @@ def test_get_returns_parsed_json() -> None:
     assert client.list_stories() == {"ok": True, "stories": []}
 
 
+def test_non_object_page_config_raises_client_error() -> None:
+    """page_config 返回数组 / 字符串（反代或网关错误页）：不能抛 AttributeError，要转成可读的客户端错误。"""
+    for body in (b"[1, 2]", b'"oops"', b"null"):
+        client = _client([body])
+        with pytest.raises(theater_client.TheaterClientError, match="CSRF token"):
+            client.import_package({"meta": {}})
+
+
 def test_post_retries_once_after_csrf_403() -> None:
     # 首次写请求取 token → 403 → 清缓存重取 token → 重试成功，最多重试一次。
     client = _client([_TOKEN_BODY, urllib.error.HTTPError("u", 403, "Forbidden", {}, None),

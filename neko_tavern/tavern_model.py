@@ -32,9 +32,11 @@ MAX_WORLD_ENTRIES = 200
 AFFECTION_MIN = -100
 AFFECTION_MAX = 100
 
-# 标签白名单：任意语言的字母 / 数字（含中文、日文假名、韩文谚文、带变音符的拉丁字母等，
-# 即 Unicode 类别 L* / N*）、下划线、短横线；先做 NFC 归一，避免分解形式（e + 组合重音）被误丢。
-_TAG_RE = re.compile(r"[\w\-]{1,30}")
+# 标签白名单：任意语言的字母 / 数字 / 组合标记（含中文、日文假名、韩文谚文、泰文、天城文、
+# 带变音符的拉丁字母等，即 Unicode 类别 L* / N* / M*）、下划线、短横线；先做 NFC 归一，
+# 避免分解形式（e + 组合重音）被误丢。判定走 unicodedata 而不是 ``\w``：Python 的 ``\w``
+# 不含组合标记，会把泰文 / 天城文的元音符号剔掉甚至切断标签（"กีฬา" 被切成两段）。
+_MARK_CATEGORIES = ("L", "N", "M")
 _WS_RE = re.compile(r"[ \t]+")
 # 标签 / 触发词分隔符：兼容中英文逗号、分号与顿号
 _SPLIT_RE = re.compile(r"[,，;；、]")
@@ -65,9 +67,13 @@ def sanitize_text(value: Any, limit: int, keep_newlines: bool = True) -> str:
     return text.strip()[:limit]
 
 
+def _is_tag_char(ch: str) -> bool:
+    return ch in "-_" or unicodedata.category(ch)[0] in _MARK_CATEGORIES
+
+
 def sanitize_tag(value: Any) -> str:
     tag = unicodedata.normalize("NFC", " ".join(str(value or "").split()))[:MAX_TAG]
-    return tag if _TAG_RE.fullmatch(tag) else ""
+    return tag if tag and all(_is_tag_char(ch) for ch in tag) else ""
 
 
 def normalize_tags(values: Any) -> list[str]:

@@ -14,6 +14,21 @@ class StoreError(Exception):
     """仓库层业务错误，message 可直接展示给调用方。"""
 
 
+def _repair_note(note: dict[str, Any]) -> dict[str, Any]:
+    """备注条目字段归一：id 缺失时补发，text / tag / pinned / created_at 统一成预期类型。
+
+    面板按 id 渲染与删除备注，text 为非字符串时面板渲染、人设装配都会拼接出脏值或直接抛错。
+    """
+    note_id = str(note.get("id") or "").strip()
+    note["id"] = note_id or model.new_id()
+    note["text"] = note["text"] if isinstance(note.get("text"), str) else str(note.get("text") or "")
+    note["tag"] = model.sanitize_tag(note.get("tag"))
+    note["pinned"] = bool(note.get("pinned"))
+    created = note.get("created_at")
+    note["created_at"] = created if isinstance(created, int) and not isinstance(created, bool) else model.now_ts()
+    return note
+
+
 def _ensure_card_shape(card: Any, seen_ids: set[str]) -> dict[str, Any] | None:
     """修复单张卡片的最小结构；无法修复（非对象 / 无 id / id 重复）则丢弃。"""
     if not isinstance(card, dict):
@@ -45,9 +60,11 @@ def _ensure_card_shape(card: Any, seen_ids: set[str]) -> dict[str, Any] | None:
     raw_notes = session.get("notes")
     if not isinstance(raw_notes, list):
         raw_notes = []
-    session["notes"] = [n for n in raw_notes if isinstance(n, dict)]
+    session["notes"] = [_repair_note(n) for n in raw_notes if isinstance(n, dict)]
     session["affection"] = model.clamp_affection(session.get("affection", 0))
-    session.setdefault("summary", "")
+    # summary 原先只 setdefault 不做类型归一：手改成数字 / 列表后，面板渲染与人设装配都会拼接出脏值。
+    if not isinstance(session.get("summary"), str):
+        session["summary"] = ""
     session.setdefault("updated_at", model.now_ts())
     card["session"] = session
     return card

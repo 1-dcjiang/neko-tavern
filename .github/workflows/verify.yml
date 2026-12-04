@@ -5,6 +5,7 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -34,3 +35,13 @@ jobs:
 
       - name: Tests
         run: pytest -q
+
+  # 与 Release 流水线同一套 N.E.K.O 官方市场检查，在推送 / PR 阶段提前暴露
+  # 市场发布检查（挂载、隔离 ruff、打包、插件测试）会失败的问题。
+  market-verify:
+    uses: Project-N-E-K-O/N.E.K.O/.github/workflows/plugin-market-verify.yml@main
+    with:
+      plugin-id: neko_tavern
+      plugin-directory: neko_tavern
+      neko-repository: Project-N-E-K-O/N.E.K.O
+      neko-ref: main

@@ -1,13 +1,16 @@
 [project]
 name = "neko_tavern"
-version = "0.2.6"
+version = "0.2.7"
 description = "Character card and session archive manager plugin for N.E.K.O"
 license = { text = "AGPL-3.0" }
 requires-python = ">=3.11"
 dependencies = []
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
+# 两个目录一起跑：importlib 模式下收集 neko_tavern/tests 会先导入插件包本身，
+# 依赖 tests/conftest.py 预先注入的假 SDK；单跑 neko_tavern/tests 会在收集阶段报错。
+# 市场 CI 挂载进 N.E.K.O 源码树后使用真实 SDK，直接运行 neko_tavern/tests。
+testpaths = ["tests", "neko_tavern/tests"]
 # importlib 模式：插件装进 N.E.K.O 的 plugin/plugins/<id> 后包链变成 plugin.plugins.*，
 # conftest 里伪造的 plugin 包会挡住这条链路，避免市场 CI collect error。
 addopts = "-q --import-mode=importlib"

@@ -60,7 +60,9 @@ class TheaterClient:
             if self._token:
                 return self._token
             data = self._request("GET", _TOKEN_PATH)
-            token = str((data or {}).get("autostart_csrf_token") or "")
+            # page_config 返回体不是对象（反代返回数组 / 字符串 / 网关错误页 JSON）时，
+            # (data or {}).get 会抛 AttributeError；统一按"取不到 token"处理，给出可读错误。
+            token = str(data.get("autostart_csrf_token") or "") if isinstance(data, dict) else ""
             if not token:
                 raise TheaterClientError("未能从 page_config 获取 CSRF token")
             self._token = token

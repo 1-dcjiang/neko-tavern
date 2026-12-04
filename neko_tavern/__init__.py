@@ -66,6 +66,14 @@ def _as_bool(value: Any, default: bool) -> bool:
     return bool(value)
 
 
+def _story_rows(payload: Any) -> list[dict[str, Any]]:
+    """从剧场 stories 返回体取出行列表：非对象 / stories 非列表 / 行非对象一律忽略，不在 .get 处崩溃。"""
+    if not isinstance(payload, dict):
+        return []
+    rows = payload.get("stories")
+    return [row for row in (rows if isinstance(rows, list) else []) if isinstance(row, dict)]
+
+
 @neko_plugin
 class NekoTavernPlugin(NekoPluginBase):
     """角色卡 / 会话档案 / 话术片段管理，附当前角色人设装配。"""
@@ -277,8 +285,13 @@ class NekoTavernPlugin(NekoPluginBase):
         else:
             raise StoreError("card_json 与 file_path 需至少提供一个")
         try:
-            parsed = card_importer.parse_st_card(source)
-            card = model.make_card(parsed["card"], source="st_import")
+            # 解析（PNG 块扫描 / base64 / JSON）与建卡是纯 CPU 工作，大图会卡住事件循环，
+            # 与文件读取一样放进线程池；仓库写入仍在事件循环内完成。
+            def _parse() -> tuple[dict[str, Any], dict[str, Any]]:
+                parsed_local = card_importer.parse_st_card(source)
+                return parsed_local, model.make_card(parsed_local["card"], source="st_import")
+
+            parsed, card = await asyncio.to_thread(_parse)
             created = self._store.add_card(card, self._settings["max_cards"])
         except (ValueError, TypeError) as exc:
             raise StoreError(f"角色卡字段类型异常：{exc}") from exc
@@ -435,6 +448,8 @@ class NekoTavernPlugin(NekoPluginBase):
             await self._persist()
         except StoreError as exc:
             return Err(SdkError(str(exc)))
+        # 首张卡创建时仓库会自动设为当前角色：「进入小剧场」直达动作按当前角色推导，需重新注册。
+        self._register_theater_action()
         return Ok({"card": card, "brief": model.brief_card(card)})
 
     @plugin_entry(
@@ -950,13 +965,15 @@ class NekoTavernPlugin(NekoPluginBase):
     async def _drop_stale_theater_link(self, card_id: str) -> None:
         """送入失败后清掉指向已失效剧本的映射并尽量落盘。
 
-        写盘失败只记日志、不向上抛：调用方本来就要返回导入失败的原始错误，
-        内存清理会在下一次成功写盘时一并生效。
+        写盘失败只记日志、不向上抛：调用方本来就要返回导入失败的原始错误。
+        ``_persist`` 失败时会把内存回滚到上一次落盘的快照（映射随之复活），所以这里在
+        回滚后的内存上再清一次，保证清理在下一次成功写盘时一并生效，而不是悄悄复活。
         """
         self._store.clear_theater_link(card_id)
         try:
             await self._persist()
         except StoreError as exc:
+            self._store.clear_theater_link(card_id)
             self.logger.warning("清理剧场映射后写盘失败，将在下次成功写盘时生效：%s", exc)
         self._register_theater_action()
 
@@ -1025,8 +1042,9 @@ class NekoTavernPlugin(NekoPluginBase):
         )
         story_id = str(package["meta"]["story_id"])
 
-        def _find(existing: dict[str, Any]) -> dict[str, Any] | None:
-            for row in existing.get("stories") or []:
+        def _find(existing: Any) -> dict[str, Any] | None:
+            # 剧场返回体异常（非对象 / stories 非列表 / 行非对象）时按"未找到"处理，不在 .get 处崩溃。
+            for row in _story_rows(existing):
                 if str(row.get("story_id")) == story_id:
                     return row
             return None
@@ -1042,9 +1060,14 @@ class NekoTavernPlugin(NekoPluginBase):
         if force and story is not None:
             # 重新送入：先删除既有剧本，再按最新角色卡重新导入，避免旧剧本残留。
             try:
-                await asyncio.to_thread(self._theater.delete_package, story_id)
+                deleted = await asyncio.to_thread(self._theater.delete_package, story_id)
             except theater_client.TheaterClientError as exc:
                 return Err(SdkError(f"删除旧剧场剧本失败：{exc}"))
+            # 剧场后端的业务拒绝以 200 + {"ok": false, "reason"} 表达、不抛异常；
+            # 不判读会继续导入新包并撞上 numeric_story_exists，把"删除被拒"误报成"导入失败"。
+            if not isinstance(deleted, dict) or not deleted.get("ok"):
+                reason = deleted.get("reason") if isinstance(deleted, dict) else ""
+                return Err(SdkError(f"删除旧剧场剧本失败：{reason or '剧场未确认删除'}"))
             story = None
             reused = False
 
@@ -1067,10 +1090,12 @@ class NekoTavernPlugin(NekoPluginBase):
                     return Err(SdkError(str(exc)))
                 reused = True
             else:
-                if not result.get("ok"):
+                if not isinstance(result, dict) or not result.get("ok"):
                     await self._drop_stale_theater_link(card["id"])
-                    return Err(SdkError(f"导入小剧场失败：{result.get('reason') or '未知错误'}"))
-                story = result.get("package") or {}
+                    reason = result.get("reason") if isinstance(result, dict) else "剧场返回体异常"
+                    return Err(SdkError(f"导入小剧场失败：{reason or '未知错误'}"))
+                package_info = result.get("package")
+                story = package_info if isinstance(package_info, dict) else {}
 
         try:
             link = self._store.upsert_theater_link(
@@ -1110,15 +1135,8 @@ class NekoTavernPlugin(NekoPluginBase):
         except theater_client.TheaterClientError as exc:
             return Err(SdkError(str(exc)))
 
-        def _rows(payload: Any) -> list[dict[str, Any]]:
-            # 后端返回体异常（非对象 / stories 非列表 / 行非对象）时按空处理，不在 .get 处崩溃。
-            if not isinstance(payload, dict):
-                return []
-            rows = payload.get("stories")
-            return [row for row in (rows if isinstance(rows, list) else []) if isinstance(row, dict)]
-
         by_id: dict[str, dict[str, Any]] = {}
-        for row in _rows(installed) + _rows(memory):
+        for row in _story_rows(installed) + _story_rows(memory):
             summary = theater_pack.summarize_story(row)
             if summary.get("story_id"):
                 by_id[summary["story_id"]] = summary
@@ -1165,12 +1183,13 @@ class NekoTavernPlugin(NekoPluginBase):
             card = self._store.get_card(target)
             existing = str((card.get("session") or {}).get("summary") or "").strip()
             new = model.sanitize_text(summary, model.MAX_DESCRIPTION)
-            # 幂等：同一段文本已经作为独立一行存在时不再追加，避免面板双击 / 重复调用堆出重复行。
+            # 幂等：同一段文本（可含多行）已经作为独立一段存在时不再追加，避免面板双击 / 重复调用堆出重复段。
+            # 按行边界做整块比对：按单行 split 比对时，多行摘要永远匹配不上、每次都被当成新内容。
             if not new:
                 merged = existing
             elif not existing:
                 merged = new
-            elif new in existing.split("\n"):
+            elif f"\n{new}\n" in f"\n{existing}\n":
                 merged = existing
             else:
                 merged = f"{existing}\n{new}"
@@ -1236,6 +1255,7 @@ class NekoTavernPlugin(NekoPluginBase):
                 created = await self._create_card(card)
                 self._store.activate(created["id"])
                 await self._persist()
+                self._register_theater_action()
                 result = Ok({"card": created, "brief": model.brief_card(created)})
         except StoreError as exc:
             return Err(SdkError(str(exc)))
@@ -1271,6 +1291,7 @@ class NekoTavernPlugin(NekoPluginBase):
             result = await self._import_card(card_json, file_path)
             self._store.activate(result["card"]["id"])
             await self._persist()
+            self._register_theater_action()
         except (StoreError, card_importer.CardImportError, ValueError, TypeError) as exc:
             return Err(SdkError(str(exc)))
         return Ok(result)

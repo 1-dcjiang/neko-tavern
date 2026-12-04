@@ -8,7 +8,7 @@ keywords = [
     "开场白", "好感度", "档案", "备注", "st", "tavern", "character", "character card",
     "roleplay", "persona", "lorebook", "world info", "quick reply", "greeting",
 ]
-version = "0.2.6"
+version = "0.2.7"
 type = "plugin"
 entry = "plugin.plugins.neko_tavern:NekoTavernPlugin"
 
@@ -56,3 +56,13 @@ include_example_in_persona = false
 max_cards = 200
 max_notes_per_card = 500
 max_snippets = 300
+
+# Permissions this plugin needs from the user (see docs/plugins/plugin-toml.md).
+[permissions.require."system.network:connect"]
+reason = { zh-CN = "连接小剧场后端，用于送入 / 重新送入剧本、读取剧本列表与结束摘要。", zh-TW = "連接小劇場後端，用於送入 / 重新送入劇本、讀取劇本列表與結束摘要。", en = "Connect to the theater backend to send and re-send scripts and to read the script list and ending summaries.", ja = "シアターのバックエンドに接続し、脚本の送信・再送信、脚本一覧とエンディング要約の取得を行います。", ko = "극장 백엔드에 연결하여 대본을 보내고 다시 보내며, 대본 목록과 엔딩 요약을 조회합니다.", ru = "Подключаться к серверу театра, чтобы отправлять и повторно отправлять сценарии, читать список сценариев и итоги концовок.", es = "Conectar con el backend del teatro para enviar y reenviar guiones y leer la lista de guiones y los resúmenes de finales.", pt = "Conectar ao backend do teatro para enviar e reenviar roteiros e ler a lista de roteiros e os resumos de finais." }
+
+[permissions.require."system.env:read"]
+reason = { zh-CN = "读取环境变量 NEKO_THEATER_BASE_URL，用于指定小剧场后端地址；未设置时使用默认的本机地址。", zh-TW = "讀取環境變數 NEKO_THEATER_BASE_URL，用於指定小劇場後端位址；未設定時使用預設的本機位址。", en = "Read the NEKO_THEATER_BASE_URL environment variable to locate the theater backend; the default local address is used when it is not set.", ja = "環境変数 NEKO_THEATER_BASE_URL を読み取ってシアターのバックエンドを特定します。未設定の場合は既定のローカルアドレスを使います。", ko = "환경 변수 NEKO_THEATER_BASE_URL을 읽어 극장 백엔드 주소를 확인합니다. 설정되지 않으면 기본 로컬 주소를 사용합니다.", ru = "Читать переменную окружения NEKO_THEATER_BASE_URL, чтобы найти сервер театра; если она не задана, используется локальный адрес по умолчанию.", es = "Leer la variable de entorno NEKO_THEATER_BASE_URL para localizar el backend del teatro; si no está definida, se usa la dirección local predeterminada.", pt = "Ler a variável de ambiente NEKO_THEATER_BASE_URL para localizar o backend do teatro; se não estiver definida, é usado o endereço local padrão." }
+
+[permissions.require."system.fs:read"]
+reason = { zh-CN = "按你提供的绝对路径读取角色卡文件（JSON / PNG），用于导入酒馆角色卡。", zh-TW = "按你提供的絕對路徑讀取角色卡檔案（JSON / PNG），用於匯入酒館角色卡。", en = "Read a character card file (JSON / PNG) at the absolute path you provide, to import SillyTavern character cards.", ja = "指定された絶対パスのキャラクターカードファイル（JSON / PNG）を読み込み、SillyTavern のキャラクターカードを取り込みます。", ko = "지정한 절대 경로의 캐릭터 카드 파일(JSON / PNG)을 읽어 SillyTavern 캐릭터 카드를 가져옵니다.", ru = "Читать файл карточки персонажа (JSON / PNG) по указанному абсолютному пути, чтобы импортировать карточки SillyTavern.", es = "Leer un archivo de ficha de personaje (JSON / PNG) en la ruta absoluta que indiques, para importar fichas de SillyTavern.", pt = "Ler um arquivo de ficha de personagem (JSON / PNG) no caminho absoluto indicado, para importar fichas do SillyTavern." }

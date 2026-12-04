@@ -5,10 +5,11 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import threading
 import tomllib
 from pathlib import Path
 
-from neko_tavern import NekoTavernPlugin, theater_client
+from neko_tavern import NekoTavernPlugin, card_importer, theater_client
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -524,17 +525,22 @@ def test_readonly_entries_are_registered_as_llm_tools() -> None:
 
 
 class FakeTheater:
-    """替身剧场客户端：记录导入调用，可预置已有剧本 / 导入异常。"""
+    """替身剧场客户端：记录导入调用，可预置已有剧本 / 导入异常 / 删除拒绝 / 异常返回体。"""
 
-    def __init__(self, stories=None, import_error=None, import_package=None):
+    def __init__(self, stories=None, import_error=None, import_package=None,
+                 delete_result=None, list_payload=None):
         self._stories = list(stories or [])
         self._import_error = import_error
         self._import_package = import_package
+        self._delete_result = delete_result
+        self._list_payload = list_payload
         self.base_url = "http://127.0.0.1:48911"
         self.import_calls = 0
         self.delete_calls = 0
 
     def list_stories(self):
+        if self._list_payload is not None:
+            return self._list_payload
         return {"ok": True, "stories": list(self._stories)}
 
     def import_package(self, package):
@@ -545,6 +551,9 @@ class FakeTheater:
 
     def delete_package(self, story_id):
         self.delete_calls += 1
+        if self._delete_result is not None:
+            # 镜像真实后端：业务拒绝以 200 + {"ok": false, "reason"} 表达，不抛异常、不删剧本
+            return dict(self._delete_result)
         self._stories = [s for s in self._stories if s["story_id"] != story_id]
         return {"ok": True}
 
@@ -587,6 +596,38 @@ def test_send_to_theater_imports_new_story() -> None:
     assert res.value["reused"] is False
     assert plugin._theater.import_calls == 1
     assert plugin._store.theater_link(card_id)["story_id"] == story_id
+
+
+def test_send_to_theater_targets_explicit_card_not_active() -> None:
+    """传入 card_id 时应把所选卡送入剧场，而不是回退到当前激活角色。"""
+    plugin = _make_plugin()
+    _run(plugin.on_startup())
+    active_id = _activate_card(plugin, "当前角色")
+    other_id = _run(plugin.create_card(name="备选角色", description="另一位")).value["card"]["id"]
+    other_story = f"tv_{other_id}"[:128]
+
+    plugin._theater = FakeTheater(
+        stories=[],
+        import_package={"ok": True, "package": {"story_id": other_story, "title": "备选角色"}},
+    )
+    res = _run(plugin.send_to_theater(card_id=other_id))
+
+    assert res.ok is True
+    assert plugin._store.theater_link(other_id)["story_id"] == other_story
+    assert plugin._store.theater_link(active_id) is None
+
+
+def test_send_to_theater_rejects_unknown_card_id() -> None:
+    """card_id 指向不存在的卡时返回错误，不触发导入。"""
+    plugin = _make_plugin()
+    _run(plugin.on_startup())
+    _activate_card(plugin, "当前角色")
+    plugin._theater = FakeTheater(stories=[])
+
+    res = _run(plugin.send_to_theater(card_id="ghost"))
+
+    assert res.ok is False
+    assert plugin._theater.import_calls == 0
 
 
 def test_send_to_theater_exists_race_falls_back_to_list() -> None:
@@ -853,3 +894,145 @@ def test_remember_theater_summary_is_idempotent_for_same_text() -> None:
         assert _run(plugin.remember_theater_summary(card_id=card_id, summary="并肩作战。")).ok is True
     summary = plugin._store.get_card(card_id)["session"]["summary"]
     assert summary.count("并肩作战。") == 1
+
+
+def test_remember_theater_summary_is_idempotent_for_multiline_text() -> None:
+    """多行摘要按整块比对：同一段多行文本重复保存不追加，不同文本仍按段追加。"""
+    plugin = _make_plugin()
+    _run(plugin.on_startup())
+    created = _run(plugin.create_card(name="露娜"))
+    card_id = created.value["card"]["id"]
+    text = "初遇：雨天借伞\n好感 +5"
+    for _ in range(2):
+        assert _run(plugin.remember_theater_summary(card_id=card_id, summary=text)).ok is True
+    assert plugin._store.get_card(card_id)["session"]["summary"] == text
+    assert _run(plugin.remember_theater_summary(card_id=card_id, summary="后续：一起看海")).ok is True
+    assert plugin._store.get_card(card_id)["session"]["summary"] == f"{text}\n后续：一起看海"
+
+
+def test_card_creation_entrypoints_reregister_theater_action() -> None:
+    """create_card / save_card（新建）/ import_card 落盘后都重新注册「进入小剧场」直达动作。
+
+    首张卡创建时仓库会自动把它设为当前角色；直达动作按当前角色的剧场映射推导 URL，
+    不重新注册就会停留在注册时的旧目标。
+    """
+    calls: list[int] = []
+
+    def _fresh() -> NekoTavernPlugin:
+        plugin = _make_plugin()
+        _run(plugin.on_startup())
+        calls.clear()
+        plugin._register_theater_action = lambda: calls.append(1)  # type: ignore[method-assign]
+        return plugin
+
+    plugin = _fresh()
+    assert _run(plugin.create_card(name="汐")).ok is True
+    assert calls == [1]
+
+    plugin = _fresh()
+    assert _run(plugin.save_card(card={"name": "露娜"})).ok is True
+    assert calls == [1]
+
+    plugin = _fresh()
+    assert _run(plugin.import_card(card_json='{"name":"星野"}')).ok is True
+    assert calls == [1]
+
+
+def test_send_to_theater_force_surfaces_delete_rejection() -> None:
+    """剧场删除以 200 + ok=false 表达业务拒绝：必须判读并报错，不能继续导入把拒绝误报成导入失败。"""
+    plugin = _make_plugin()
+    _run(plugin.on_startup())
+    card_id = _activate_card(plugin, "露娜")
+    story_id = f"tv_{card_id}"[:128]
+    fake = FakeTheater(
+        stories=[{"story_id": story_id, "title": "露娜"}],
+        delete_result={"ok": False, "reason": "story is running"},
+    )
+    plugin._theater = fake
+    res = _run(plugin.send_to_theater(force=True, confirmed=True))
+    assert res.ok is False
+    assert "删除旧剧场剧本失败" in res.error.message
+    assert "story is running" in res.error.message
+    assert fake.import_calls == 0
+
+
+def test_send_to_theater_tolerates_malformed_stories_payload() -> None:
+    """list_stories 返回数组 / stories 非列表 / 行非对象：按「未找到」继续导入，不在 .get 处崩溃。"""
+    for payload in ([{"story_id": "x"}], {"stories": "oops"}, {"stories": ["row", 42]}):
+        plugin = _make_plugin()
+        _run(plugin.on_startup())
+        _activate_card(plugin, "露娜")
+        plugin._theater = FakeTheater(
+            list_payload=payload,
+            import_package={"ok": True, "package": {"story_id": "tv_new", "title": "露娜"}},
+        )
+        res = _run(plugin.send_to_theater())
+        assert res.ok is True, payload
+        assert res.value["story"] == {"story_id": "tv_new", "title": "露娜"}
+        assert plugin._theater.import_calls == 1
+
+
+def test_send_to_theater_rejects_non_object_import_result() -> None:
+    """import_package 返回数组 / ok=false / package 非对象：按导入失败或空剧本处理，不在 .get 处崩溃。"""
+    plugin = _make_plugin()
+    _run(plugin.on_startup())
+    _activate_card(plugin, "露娜")
+    plugin._theater = FakeTheater(import_package=[1, 2])
+    res = _run(plugin.send_to_theater())
+    assert res.ok is False
+    assert "导入小剧场失败" in res.error.message
+
+    plugin = _make_plugin()
+    _run(plugin.on_startup())
+    card_id = _activate_card(plugin, "露娜")
+    plugin._theater = FakeTheater(import_package={"ok": True, "package": "not-a-dict"})
+    res = _run(plugin.send_to_theater())
+    assert res.ok is True
+    assert res.value["link"]["story_id"] == f"tv_{card_id}"[:128]
+
+
+def test_send_to_theater_clears_stale_link_even_when_persist_fails() -> None:
+    """写盘失败会把内存回滚到上次落盘快照：清理必须在回滚后的内存上重做，并在下次成功写盘时落盘。"""
+    store = FakeStore()
+    plugin = _make_plugin(store)
+    _run(plugin.on_startup())
+    card_id = _activate_card(plugin, "露娜")
+    story_id = f"tv_{card_id}"[:128]
+    plugin._theater = FakeTheater(
+        import_package={"ok": True, "package": {"story_id": story_id, "title": "露娜"}},
+    )
+    assert _run(plugin.send_to_theater()).ok is True
+    assert card_id in plugin._store.theater_links()
+
+    plugin._theater = FakeTheater(
+        stories=[{"story_id": story_id, "title": "露娜"}],
+        import_error=theater_client.TheaterClientError("HTTP 502：导入编译被拒"),
+    )
+    store.fail_writes = True
+    assert _run(plugin.send_to_theater(force=True, confirmed=True)).ok is False
+    # 回滚不能让指向已删剧本的映射在内存里复活：直达动作也不该再指向旧剧本
+    assert card_id not in plugin._store.theater_links()
+    assert plugin.list_actions[0]["target"] == "http://127.0.0.1:48911/theater"
+
+    store.fail_writes = False
+    assert _run(plugin.set_affection(value=5)).ok is True
+    assert card_id not in (store.data["state"].get("theater_links") or {})
+
+
+def test_import_card_parses_off_the_event_loop() -> None:
+    """PNG / JSON 解析是纯 CPU 工作，必须在线程池执行，避免大图卡住事件循环。"""
+    plugin = _make_plugin()
+    _run(plugin.on_startup())
+    seen: list[bool] = []
+    original = card_importer.parse_st_card
+
+    def _spy(source):
+        seen.append(threading.current_thread() is threading.main_thread())
+        return original(source)
+
+    card_importer.parse_st_card = _spy  # type: ignore[assignment]
+    try:
+        assert _run(plugin.import_card(card_json='{"name":"星野"}')).ok is True
+    finally:
+        card_importer.parse_st_card = original  # type: ignore[assignment]
+    assert seen == [False]

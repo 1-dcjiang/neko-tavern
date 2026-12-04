@@ -207,6 +207,19 @@ def test_import_png_prefers_ccv3_block() -> None:
         parse_st_card(_make_png_with_chunks([]))
 
 
+def test_import_png_falls_back_when_ccv3_block_is_corrupt() -> None:
+    """ccv3 块损坏（非 base64 / 非 JSON）时回退到 chara 副本；所有候选块都损坏才报错。"""
+    v2 = {"spec": "chara_card_v2", "data": {**V2_CARD["data"], "name": "V2 名字"}}
+    corrupt = _png_chunk(b"tEXt", b"ccv3\x00" + b"!!!not-base64!!!")
+    good = _make_png_with_chunks([("chara", v2)])
+    # 把损坏的 ccv3 插在 IHDR 之后（签名 8 字节 + IHDR 块 25 字节）、chara 之前
+    png = good[:33] + corrupt + good[33:]
+    assert parse_st_card(png)["card"]["name"] == "V2 名字"
+    with pytest.raises(CardImportError, match="角色卡"):
+        parse_st_card(b"\x89PNG\r\n\x1a\n" + _png_chunk(b"IHDR", b"\x00" * 13) + corrupt
+                      + _png_chunk(b"IEND", b""))
+
+
 def test_import_json_with_bom() -> None:
     """带 BOM 的 JSON（Windows 记事本常见）：文件字节与粘贴文本两条路径都能导入。"""
     body = json.dumps(V1_CARD, ensure_ascii=False).encode("utf-8")

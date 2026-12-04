@@ -4,13 +4,14 @@ on:
   push:
     tags:
       - 'v*'
-  workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  release:
+  # 仓库自身的全量闸门：ruff + 清单 / i18n 一致性 + 完整单元测试。
+  # 不通过则不会进入市场发布，也不会创建 Release。
+  repo-checks:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -26,29 +27,68 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install ruff pytest
 
-      - name: Lint and tests
+      - name: Lint, consistency and tests
         run: |
           ruff check .
           python scripts/check_consistency.py
           pytest -q
 
-      - name: Resolve version
-        id: version
+      - name: Check tag matches plugin.toml version
         run: |
           VERSION=$(python -c "import tomllib; print(tomllib.load(open('neko_tavern/plugin.toml','rb'))['plugin']['version'])")
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          if [ "${GITHUB_REF_TYPE:-}" = "tag" ] && [ "${GITHUB_REF_NAME}" != "v${VERSION}" ]; then
+          if [ "${GITHUB_REF_NAME}" != "v${VERSION}" ]; then
             echo "Tag '${GITHUB_REF_NAME}' does not match plugin.toml version '${VERSION}'"
             exit 1
           fi
 
-      - name: Package source archive
-        run: python scripts/package_source.py "${{ steps.version.outputs.version }}"
+  # N.E.K.O 官方市场发布流水线：把 neko_tavern/ 挂载进一份 N.E.K.O 源码树，
+  # 依次执行隔离 ruff 检查、依赖同步、市场发布检查、打包、插件测试与签名证据，
+  # 最后创建 GitHub Release（附件：neko_tavern.neko-plugin、市场检查报告、
+  # market-evidence.json）。市场据此 Release 独立核验后上架。
+  market-release:
+    needs: repo-checks
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    uses: Project-N-E-K-O/N.E.K.O/.github/workflows/plugin-market-release.yml@main
+    with:
+      plugin-id: neko_tavern
+      plugin-directory: neko_tavern
+      neko-repository: Project-N-E-K-O/N.E.K.O
+      neko-ref: main
 
-      - name: Create GitHub Release
-        if: github.ref_type == 'tag'
-        uses: softprops/action-gh-release@v2
-        with:
-          files: |
-            dist/*.zip
-            dist/*.sha256
+  # Release 由上一项创建；这里只把 CHANGELOG 中对应版本的段落写进 Release 说明，不改动附件。
+  release-notes:
+    needs: market-release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Extract changelog section
+        run: |
+          python - <<'PY'
+          import pathlib
+          import re
+          import tomllib
+
+          version = tomllib.loads(pathlib.Path("neko_tavern/plugin.toml").read_text(encoding="utf-8"))["plugin"]["version"]
+          text = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
+          match = re.search(
+              rf"^## \[{re.escape(version)}\][^\n]*\n(.*?)(?=^## \[|\Z)",
+              text,
+              re.MULTILINE | re.DOTALL,
+          )
+          if match is None:
+              raise SystemExit(f"CHANGELOG.md has no section for version {version}")
+          body = f"## 酒馆伙伴 {version}\n{match.group(1).strip()}\n"
+          pathlib.Path("release_notes.md").write_text(body, encoding="utf-8")
+          PY
+
+      - name: Write release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release edit "${GITHUB_REF_NAME}" --notes-file release_notes.md

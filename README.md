@@ -19,20 +19,23 @@ N.E.K.O 原生 Python 插件：在 N.E.K.O 里管理酒馆风格的**角色卡**
 
 ```text
 neko-tavern/
-├── neko_tavern/                    # 插件包（打包后对应 payload/plugins/neko_tavern/）
+├── neko_tavern/                    # 插件包（市场打包的插件目录，对应 payload/plugins/neko_tavern/）
 │   ├── __init__.py                 # NekoTavernPlugin：生命周期、AI 入口、UI 动作
 │   ├── tavern_model.py             # 领域模型与纯逻辑（定界 / 人设装配 / 搜索）
 │   ├── tavern_store.py              # 纯 dict CRUD 仓库层
 │   ├── card_importer.py            # ST V1/V2/V3 JSON / PNG 解析映射
 │   ├── theater_pack.py             # ST 卡 → Numeric v2.2 剧本包纯逻辑装配
 │   ├── theater_client.py            # theater-numeric 既有接口 HTTP/CSRF 客户端
-│   ├── plugin.toml                 # 插件清单
+│   ├── plugin.toml                 # 插件清单（含权限声明）
 │   ├── config.example.toml         # 首次启动配置示例
+│   ├── README.md                   # 插件说明（市场页面展示）
 │   ├── i18n/
 │   │   ├── zh-CN.json
 │   │   └── en.json
 │   ├── ui/
 │   │   └── panel.tsx               # Hosted-TSX 面板
+│   ├── tests/
+│   │   └── test_smoke.py           # 市场 CI 冒烟测试
 │   └── docs/
 │       ├── guide.md                 # 使用指南（面板指南入口）
 │       └── design.md                # 设计说明
@@ -49,9 +52,12 @@ neko-tavern/
 │   └── package_source.py            # 源码打包
 ├── pyproject.toml                  # pytest 配置（无第三方运行时依赖）
 ├── ruff.toml
+├── .vscode/
+│   ├── settings.json               # python.analysis.extraPaths 指向插件包
+│   └── tasks.json                  # pytest / ruff / 一致性校验 / 市场预检
 ├── .github/workflows/
-│   ├── verify.yml                   # CI：ruff + pytest + 清单 / i18n 一致性
-│   └── release.yml                  # 打 tag 后测试并创建 Release
+│   ├── verify.yml                   # CI：ruff + pytest + 清单 / i18n 一致性 + 官方市场检查
+│   └── release.yml                  # 打 tag 后：全量闸门 → 官方市场发布流水线 → 写入 Release 说明
 └── LICENSE                          # AGPL-3.0
 ```
 
@@ -67,8 +73,10 @@ python scripts/check_consistency.py
 
 ## 打包与安装
 
-- 源码目录名、插件 `id`、`entry` 包名均为 `neko_tavern`。
-- 交付 `.neko-plugin` 走官方工具链：`neko-plugin build neko_tavern --out neko_tavern.neko-plugin`（在装有 N.E.K.O SDK / CLI 的环境执行），再在 N.E.K.O 中导入。
+- 源码目录名、插件 `id`、`entry` 包名均为 `neko_tavern`；市场打包的插件目录为 `neko_tavern/`。
+- 交付物 `neko_tavern.neko-plugin` 由 Release 工作流调用 N.E.K.O 官方市场发布流水线生成：推送 `v<版本>` 标签 → 仓库全量闸门（ruff / 一致性 / pytest）→ 挂载进 N.E.K.O 源码树做市场发布检查、打包与签名 → 创建 GitHub Release（附件：`neko_tavern.neko-plugin`、市场检查报告、`market-evidence.json`）。版本号以 `neko_tavern/plugin.toml` 为准，标签必须等于 `v` + 版本号。
+- 安装：在 N.E.K.O 插件市场安装，或在插件中心导入 Release 中的 `neko_tavern.neko-plugin`。
+- 本地预检（需本机有 N.E.K.O 源码检出）：在 N.E.K.O 源码目录执行 `uv run python -m plugin.neko_plugin_cli.cli precheck <本仓库>/neko_tavern`，与市场 CI 的三道门一致。`scripts/package_source.py` 仅用于打源码归档备份，Release 不再附带源码 ZIP（GitHub 每个标签自动提供源码归档）。
 - 开发期可按宿主的「源码目录 / 开发者模式」加载 `neko_tavern/` 目录，改完在插件详情页 Reload。
 
 ## 文档
