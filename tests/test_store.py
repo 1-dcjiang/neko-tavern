@@ -216,3 +216,51 @@ def test_repair_filters_non_scalar_list_elements() -> None:
     persona = model.assemble_persona(card, include_worldbook=True)
     assert persona["name"] == "汐"
     assert model.search_cards(store.list_cards(), "汐")[0]["id"] == "w1"
+
+
+def test_load_normalizes_worldbook_entry_fields() -> None:
+    """加载路径归一世界书条目内部字段：order / keys / constant 为脏值时不再让排序 / 装配崩溃。"""
+    store = TavernStore({
+        "active_card_id": "c1",
+        "cards": [{
+            "id": "c1", "name": "汐",
+            "worldbook": [
+                {"id": "w1", "keys": "月,夜", "content": "后排的条目", "constant": "true", "order": "5"},
+                {"id": "w2", "keys": None, "content": "靠前的条目", "constant": True, "order": 1},
+                {"id": "w3", "keys": ["x"], "content": 7, "constant": False, "order": "NaN"},
+            ],
+        }],
+        "snippets": [], "theater_links": {},
+    })
+    card = store.get_card("c1")
+    entries = {e["id"]: e for e in card["worldbook"]}
+    assert entries["w1"]["order"] == 5 and isinstance(entries["w1"]["order"], int)
+    assert entries["w1"]["keys"] == ["月", "夜"]
+    assert entries["w1"]["constant"] is True
+    assert entries["w2"]["keys"] == []
+    assert entries["w3"]["order"] == 0 and entries["w3"]["content"] == ""
+    # 常驻条目按 order 排序装配，混合类型 order 不再抛 TypeError
+    persona = model.assemble_persona(card, include_worldbook=True)
+    assert persona["persona_text"].index("靠前的条目") < persona["persona_text"].index("后排的条目")
+
+
+def test_load_drops_corrupt_theater_links_values() -> None:
+    """theater_links 的值不是对象 / 缺 story_id / 指向不存在的卡时丢弃，面板上下文不再崩溃。"""
+    store = TavernStore({
+        "active_card_id": "c1",
+        "cards": [{"id": "c1", "name": "汐"}, {"id": "c2", "name": "露娜"}],
+        "snippets": [],
+        "theater_links": {
+            "c1": "garbage",
+            "c2": {"story_id": "tv_c2", "title": 5, "updated_at": "x"},
+            "c3": {"story_id": "tv_ghost"},
+            "c4": {"title": "没有 story_id"},
+        },
+    })
+    assert store.theater_link("c1") is None
+    links = store.theater_links()
+    assert set(links) == {"c2"}
+    assert links["c2"]["card_id"] == "c2"
+    assert links["c2"]["story_id"] == "tv_c2"
+    assert links["c2"]["title"] == "5"
+    assert isinstance(links["c2"]["updated_at"], int)

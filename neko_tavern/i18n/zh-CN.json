@@ -39,7 +39,7 @@
   "entry.delete_snippet.description": "删除一条快捷话术；开启破坏性确认时需 confirmed=true。",
 
   "entry.send_to_theater.name": "送入小剧场",
-  "entry.send_to_theater.description": "仅供面板调用：把当前角色卡转为 Numeric v2.2 剧本并导入原生小剧场；演绎流程与记忆隔离由剧场原生引擎保证，不写入宿主本体记忆。",
+  "entry.send_to_theater.description": "仅供面板调用：把当前角色卡转为 Numeric v2.2 剧本并导入原生小剧场，同一角色已有剧本时直接复用；force=true 表示先删除既有剧本再按最新角色卡重新导入（会级联删除其游玩记录），开启破坏性确认时需同时传 confirmed=true。演绎流程与记忆隔离由剧场原生引擎保证，不写入宿主本体记忆。",
   "entry.theater_stories.name": "读取剧场已有剧本",
   "entry.theater_stories.description": "仅供面板调用：读取原生小剧场已安装剧本及其角色身份（反向读取，只读既有接口，不改剧场）。",
   "entry.remember_theater_summary.name": "保存剧场关系摘要",
@@ -82,12 +82,5 @@
   "ui.send_to_theater.label": "送入小剧场",
   "ui.theater_stories.label": "读取剧场剧本",
   "ui.remember_theater_summary.label": "保存剧场关系摘要",
-  "ui.open_theater.label": "进入小剧场",
-  "ui.tab.cards": "角色卡",
-  "ui.tab.session": "会话档案",
-  "ui.tab.snippets": "话术",
-  "ui.tab.theater": "小剧场",
-  "ui.tab.settings": "设置",
-  "status.empty_cards": "还没有角色卡，先新建或导入一张酒馆卡。",
-  "status.no_active": "当前未激活角色卡。"
+  "ui.open_theater.label": "进入小剧场"
 }

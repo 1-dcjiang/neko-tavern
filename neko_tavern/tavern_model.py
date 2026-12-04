@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import re
 import time
+import unicodedata
 import uuid
 from collections.abc import Iterable
 from typing import Any
@@ -31,8 +32,13 @@ MAX_WORLD_ENTRIES = 200
 AFFECTION_MIN = -100
 AFFECTION_MAX = 100
 
-_TAG_RE = re.compile(r"[0-9A-Za-z_\-\u4e00-\u9fff]{1,30}")
+# 标签白名单：任意语言的字母 / 数字（含中文、日文假名、韩文谚文、带变音符的拉丁字母等，
+# 即 Unicode 类别 L* / N*）、下划线、短横线；先做 NFC 归一，避免分解形式（e + 组合重音）被误丢。
+_TAG_RE = re.compile(r"[\w\-]{1,30}")
 _WS_RE = re.compile(r"[ \t]+")
+# 标签 / 触发词分隔符：兼容中英文逗号、分号与顿号
+_SPLIT_RE = re.compile(r"[,，;；、]")
+MAX_KEYS = 12
 
 
 def now_ts() -> int:
@@ -60,18 +66,18 @@ def sanitize_text(value: Any, limit: int, keep_newlines: bool = True) -> str:
 
 
 def sanitize_tag(value: Any) -> str:
-    tag = " ".join(str(value or "").split())[:MAX_TAG]
+    tag = unicodedata.normalize("NFC", " ".join(str(value or "").split()))[:MAX_TAG]
     return tag if _TAG_RE.fullmatch(tag) else ""
 
 
 def normalize_tags(values: Any) -> list[str]:
-    """标签白名单：中文/字母/数字/下划线/短横线，去重保序，上限 MAX_TAGS。"""
-    if isinstance(values, str):
-        values = re.split(r"[,，;；]", values)
-    elif not isinstance(values, (list, tuple)):
-        values = []
+    """标签白名单归一：任意语言字母 / 数字 / 下划线 / 短横线，去重保序，上限 MAX_TAGS。
+
+    字符串与列表元素都按逗号 / 分号 / 顿号切分：面板或模型传入 ``["猫，傲娇"]``
+    这类"一个元素里塞多个标签"的输入时，不会整条被白名单丢弃。
+    """
     tags: list[str] = []
-    for raw in values or []:
+    for raw in _split_values(values):
         tag = sanitize_tag(raw)
         if tag and tag not in tags:
             tags.append(tag)
@@ -80,17 +86,26 @@ def normalize_tags(values: Any) -> list[str]:
     return tags
 
 
-def normalize_keys(values: Any) -> list[str]:
+def _split_values(values: Any) -> list[Any]:
+    """把字符串 / 列表形态的多值输入统一拆成扁平的原始项列表；非可迭代值回退为空。"""
     if isinstance(values, str):
-        values = re.split(r"[,，;；]", values)
-    elif not isinstance(values, (list, tuple)):
-        values = []
+        items: list[Any] = _SPLIT_RE.split(values)
+    elif isinstance(values, (list, tuple)):
+        items = []
+        for item in values:
+            items.extend(_SPLIT_RE.split(item) if isinstance(item, str) else [item])
+    else:
+        items = []
+    return [item for item in items if item is not None]
+
+
+def normalize_keys(values: Any) -> list[str]:
     keys: list[str] = []
-    for raw in values or []:
+    for raw in _split_values(values):
         key = " ".join(str(raw or "").split())[:MAX_TAG]
         if key and key not in keys:
             keys.append(key)
-    return keys[:12]
+    return keys[:MAX_KEYS]
 
 
 def clamp_affection(value: Any) -> int:
@@ -109,14 +124,46 @@ def safe_order(value: Any, default: int = 0) -> int:
 
 
 def normalize_greetings(values: Any) -> list[str]:
-    """开场白列表归一：字符串包成单元素，非列表丢弃；逐条定界，上限 10 条。"""
+    """开场白列表归一：字符串包成单元素，非列表丢弃；逐条定界，上限 10 条。
+
+    只保留非空字符串：``None`` / 数字等脏元素直接丢弃，而不是被 ``str()`` 成
+    "None" / "42" 或产出空字符串开场白。
+    """
     if isinstance(values, str):
         values = [values] if values.strip() else []
     elif not isinstance(values, (list, tuple)):
         values = []
-    return [
-        sanitize_text(g, MAX_FIRST_MES) for g in values if str(g).strip()
-    ][:10]
+    greetings: list[str] = []
+    for raw in values:
+        if not isinstance(raw, str) or not raw.strip():
+            continue
+        text = sanitize_text(raw, MAX_FIRST_MES)
+        if text:
+            greetings.append(text)
+    return greetings[:10]
+
+
+def repair_world_entry(entry: dict[str, Any]) -> dict[str, Any]:
+    """归一单条世界书条目的字段类型（加载路径用，不改写已有 id、不截断正文）。
+
+    写入路径经 ``make_world_entry`` 已经归一；但持久化状态被手改或由旧版本写入时，
+    ``order`` 可能是字符串 / NaN、``keys`` 可能不是列表、``constant`` 可能是字符串，
+    会在人设装配与剧场包装配的排序 / 过滤处抛 TypeError。
+    """
+    entry["keys"] = normalize_keys(entry.get("keys"))
+    entry["content"] = entry["content"] if isinstance(entry.get("content"), str) else ""
+    entry["comment"] = entry["comment"] if isinstance(entry.get("comment"), str) else ""
+    raw_constant = entry.get("constant", False)
+    if isinstance(raw_constant, str):
+        entry["constant"] = raw_constant.strip().lower() in {"1", "true", "yes", "on"}
+    else:
+        entry["constant"] = bool(raw_constant)
+    entry["order"] = safe_order(entry.get("order", 0))
+    entry_id = entry.get("id")
+    if not isinstance(entry_id, str) or not entry_id.strip():
+        entry_id = new_id()
+    entry["id"] = entry_id
+    return entry
 
 
 def _empty_session(affection: int = 0) -> dict[str, Any]:
@@ -210,7 +257,6 @@ def make_card(fields: dict[str, Any], source: str = "local", affection: int = 0)
 def update_card_fields(card: dict[str, Any], fields: dict[str, Any]) -> list[str]:
     """把可编辑字段写回卡片；返回实际被更新的字段名。"""
     f = fields or {}
-    applied: list[str] = []
     text_fields = {
         "name": (MAX_NAME, False),
         "description": (MAX_DESCRIPTION, True),
@@ -223,6 +269,8 @@ def update_card_fields(card: dict[str, Any], fields: dict[str, Any]) -> list[str
     }
     # 先在本地汇总新值，全部归一成功后再一次性写回卡片；
     # 避免中途抛异常时文本字段已落内存、留下半截修改。
+    # 清洗后与原值相同的字段不计入 applied、不刷新 updated_at：
+    # 面板原样保存表单或模型重复回写时，不应让列表排序 / 草稿失效判断误以为卡片被改过。
     updates: dict[str, Any] = {}
     for key, (limit, keep_nl) in text_fields.items():
         if key in f:
@@ -230,16 +278,18 @@ def update_card_fields(card: dict[str, Any], fields: dict[str, Any]) -> list[str
             # 角色名不允许被清空：清洗后为空则保留原值，不覆盖。
             if key == "name" and not cleaned:
                 continue
-            updates[key] = cleaned
-            applied.append(key)
+            if cleaned != card.get(key):
+                updates[key] = cleaned
     if "tags" in f:
-        updates["tags"] = normalize_tags(f["tags"])
-        applied.append("tags")
+        new_tags = normalize_tags(f["tags"])
+        if new_tags != list(card.get("tags") or []):
+            updates["tags"] = new_tags
     if "greetings" in f:
-        updates["greetings"] = normalize_greetings(f["greetings"])
-        applied.append("greetings")
+        new_greetings = normalize_greetings(f["greetings"])
+        if new_greetings != list(card.get("greetings") or []):
+            updates["greetings"] = new_greetings
     if "worldbook" in f and isinstance(f["worldbook"], list):
-        updates["worldbook"] = [
+        new_worldbook = [
             make_world_entry(
                 keys=e.get("keys"),
                 content=e.get("content", ""),
@@ -250,12 +300,31 @@ def update_card_fields(card: dict[str, Any], fields: dict[str, Any]) -> list[str
             for e in f["worldbook"]
             if isinstance(e, dict)
         ][:MAX_WORLD_ENTRIES]
-        applied.append("worldbook")
+        # 世界书条目每次重建都会生成新 id，比较时只看内容签名。
+        if _worldbook_signature(new_worldbook) != _worldbook_signature(card.get("worldbook")):
+            updates["worldbook"] = new_worldbook
+    applied = list(updates)
     for key, value in updates.items():
         card[key] = value
     if applied:
         card["updated_at"] = now_ts()
     return applied
+
+
+def _worldbook_signature(entries: Any) -> list[tuple[Any, ...]]:
+    """世界书内容签名：忽略条目 id，只比较归一后的业务字段。"""
+    signature: list[tuple[Any, ...]] = []
+    for entry in entries if isinstance(entries, list) else []:
+        if not isinstance(entry, dict):
+            continue
+        signature.append((
+            tuple(normalize_keys(entry.get("keys"))),
+            entry.get("content") if isinstance(entry.get("content"), str) else "",
+            entry.get("comment") if isinstance(entry.get("comment"), str) else "",
+            bool(entry.get("constant")),
+            safe_order(entry.get("order", 0)),
+        ))
+    return signature
 
 
 def brief_card(card: dict[str, Any]) -> dict[str, Any]:
@@ -275,8 +344,9 @@ def brief_card(card: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def search_cards(cards: list[dict[str, Any]], query: str = "") -> list[dict[str, Any]]:
-    q = " ".join((query or "").lower().split())
+def search_cards(cards: list[dict[str, Any]], query: Any = "") -> list[dict[str, Any]]:
+    # query 可能由模型传入数字 / 列表等非字符串，统一转成字符串再过滤，不在 .lower() 处崩溃。
+    q = " ".join(str("" if query is None else query).lower().split())
     if not q:
         return list(cards)
     out: list[dict[str, Any]] = []
@@ -319,7 +389,7 @@ def assemble_persona(
     if include_worldbook:
         entries = sorted(
             (e for e in card.get("worldbook", []) if e.get("constant")),
-            key=lambda e: e.get("order", 0),
+            key=lambda e: safe_order(e.get("order", 0)),
         )
         for entry in entries:
             content = str(entry.get("content", "") or "").strip()

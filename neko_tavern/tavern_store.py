@@ -34,7 +34,11 @@ def _ensure_card_shape(card: Any, seen_ids: set[str]) -> dict[str, Any] | None:
     # 避免旧存档或手改数据里的脏元素在装配 / 搜索时抛 AttributeError / TypeError。
     card["tags"] = [t for t in card["tags"] if isinstance(t, str)]
     card["greetings"] = [g for g in card["greetings"] if isinstance(g, str)]
-    card["worldbook"] = [w for w in card["worldbook"] if isinstance(w, dict)]
+    # 世界书条目内部字段也要归一（order / keys / constant）：写入路径已归一，
+    # 但手改或旧版本写入的状态可能带着 "order": "5" 这类脏值，排序时会抛 TypeError。
+    card["worldbook"] = [
+        model.repair_world_entry(w) for w in card["worldbook"] if isinstance(w, dict)
+    ]
     session = card.get("session")
     if not isinstance(session, dict):
         session = model._empty_session()
@@ -101,8 +105,22 @@ class TavernStore:
         for snippet in state["snippets"]:
             if snippet["card_id"] is not None and snippet["card_id"] not in valid_ids:
                 snippet["card_id"] = None
-        links = data.get("theater_links")
-        state["theater_links"] = dict(links) if isinstance(links, dict) else {}
+        # 剧场映射：只保留挂在现存卡片上、且值为合法对象（含 story_id）的条目。
+        # 值若是字符串等脏数据，面板上下文每次刷新都会在 .get("story_id") 处崩溃，整个面板不可用。
+        raw_links = data.get("theater_links")
+        links: dict[str, dict[str, Any]] = {}
+        for key, value in (raw_links.items() if isinstance(raw_links, dict) else []):
+            story_id = str(value.get("story_id") or "").strip() if isinstance(value, dict) else ""
+            if key in valid_ids and story_id:
+                raw_ts = value.get("updated_at")
+                links[key] = {
+                    "card_id": key,
+                    "story_id": story_id,
+                    "title": str(value.get("title") or "").strip(),
+                    "updated_at": raw_ts if isinstance(raw_ts, int) and not isinstance(raw_ts, bool)
+                    else model.now_ts(),
+                }
+        state["theater_links"] = links
         return state
 
     def dump(self) -> dict[str, Any]:

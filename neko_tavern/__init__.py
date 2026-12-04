@@ -396,6 +396,9 @@ class NekoTavernPlugin(NekoPluginBase):
                 "first_mes": {"type": "string", "description": "开场白/第一条消息"},
                 "mes_example": {"type": "string", "description": "示例对话，{{user}}/{{char}} 形式"},
                 "system_prompt": {"type": "string", "description": "附加系统提示"},
+                "post_history_instructions": {
+                    "type": "string", "description": "附加系统提示（置于对话历史之后）",
+                },
                 "tags": {"type": "array", "items": {"type": "string"}, "description": "标签"},
                 "greetings": {"type": "array", "items": {"type": "string"}, "description": "多条开场白"},
                 "worldbook": {
@@ -422,8 +425,9 @@ class NekoTavernPlugin(NekoPluginBase):
         if blocked:
             return Err(SdkError(blocked))
         fields: dict[str, Any] = {"name": name, "description": description}
+        # 与 update_card 的可写字段保持一致：create 也允许直接写入 post_history_instructions
         for key in ("personality", "scenario", "first_mes", "mes_example",
-                    "system_prompt", "tags", "greetings", "worldbook"):
+                    "system_prompt", "post_history_instructions", "tags", "greetings", "worldbook"):
             if key in _:
                 fields[key] = _[key]
         try:
@@ -451,6 +455,7 @@ class NekoTavernPlugin(NekoPluginBase):
                 "first_mes": {"type": "string"},
                 "mes_example": {"type": "string"},
                 "system_prompt": {"type": "string"},
+                "post_history_instructions": {"type": "string"},
                 "tags": {"type": "array", "items": {"type": "string"}},
                 "greetings": {"type": "array", "items": {"type": "string"}},
                 "worldbook": {"type": "array", "items": {"type": "object"}},
@@ -506,6 +511,8 @@ class NekoTavernPlugin(NekoPluginBase):
             await self._persist()
         except StoreError as exc:
             return Err(SdkError(str(exc)))
+        # 删掉的可能正是当前卡或带剧场映射的卡：刷新列表上的「进入小剧场」直达目标。
+        self._register_theater_action()
         return Ok({"deleted": card_id})
 
     @plugin_entry(
@@ -535,6 +542,8 @@ class NekoTavernPlugin(NekoPluginBase):
             await self._persist()
         except StoreError as exc:
             return Err(SdkError(str(exc)))
+        # 列表动作的直达 URL 在注册时固化：切卡后必须重注册，否则仍指向上一张卡的剧本。
+        self._register_theater_action()
         return Ok({"active_card_id": card["id"], "brief": model.brief_card(card)})
 
     @plugin_entry(
@@ -926,9 +935,9 @@ class NekoTavernPlugin(NekoPluginBase):
         """推导本体小剧场直达相对路径；有对应剧本时带上 story_id，否则进选剧页。"""
         links = self._store.theater_links()
         link: dict[str, Any] | None = None
-        if card_id and links.get(card_id):
+        if card_id and isinstance(links.get(card_id), dict):
             link = links[card_id]
-        elif self._store.active_card_id() and links.get(self._store.active_card_id()):
+        elif isinstance(links.get(self._store.active_card_id()), dict):
             link = links[self._store.active_card_id()]
         # 没有对应映射时进选剧页，不回退到任意一张卡的剧本，避免跳错角色剧情。
         story_id = str((link or {}).get("story_id") or "").strip()
@@ -937,6 +946,19 @@ class NekoTavernPlugin(NekoPluginBase):
     def _theater_page_url(self, card_id: str = "") -> str:
         """剧场页面绝对地址（剧场后端与插件管理窗口不同源，必须用绝对地址）。"""
         return self._theater.base_url + self._theater_target_path(card_id)
+
+    async def _drop_stale_theater_link(self, card_id: str) -> None:
+        """送入失败后清掉指向已失效剧本的映射并尽量落盘。
+
+        写盘失败只记日志、不向上抛：调用方本来就要返回导入失败的原始错误，
+        内存清理会在下一次成功写盘时一并生效。
+        """
+        self._store.clear_theater_link(card_id)
+        try:
+            await self._persist()
+        except StoreError as exc:
+            self.logger.warning("清理剧场映射后写盘失败，将在下次成功写盘时生效：%s", exc)
+        self._register_theater_action()
 
     def _register_theater_action(self) -> None:
         """注册本体列表上的“进入小剧场”直达动作（不改本体，复用宿主既有跳转逻辑）。
@@ -968,7 +990,9 @@ class NekoTavernPlugin(NekoPluginBase):
         description=tr(
             "entry.send_to_theater.description",
             default=(
-                "仅供面板调用：把当前角色卡转为 Numeric v2.2 剧本并导入原生小剧场；"
+                "仅供面板调用：把当前角色卡转为 Numeric v2.2 剧本并导入原生小剧场，同一角色已有剧本时直接复用；"
+                "force=true 表示先删除既有剧本再按最新角色卡重新导入（会级联删除其游玩记录），"
+                "开启破坏性确认时需同时传 confirmed=true。"
                 "演绎流程与记忆隔离由剧场原生引擎保证，不写入宿主本体记忆。"
             ),
         ),
@@ -1031,7 +1055,7 @@ class NekoTavernPlugin(NekoPluginBase):
                 # 竞态 / 状态漂移：后端实际已存在，回读一次复用，不当作失败。
                 if "numeric_story_exists" not in str(exc):
                     # 旧剧本已删、新剧本导入失败：清掉指向已删剧本的陈旧映射，避免直达链接落空。
-                    self._store.clear_theater_link(card["id"])
+                    await self._drop_stale_theater_link(card["id"])
                     return Err(SdkError(str(exc)))
                 try:
                     existing = await asyncio.to_thread(self._theater.list_stories)
@@ -1039,12 +1063,12 @@ class NekoTavernPlugin(NekoPluginBase):
                 except theater_client.TheaterClientError:
                     story = None
                 if story is None:
-                    self._store.clear_theater_link(card["id"])
+                    await self._drop_stale_theater_link(card["id"])
                     return Err(SdkError(str(exc)))
                 reused = True
             else:
                 if not result.get("ok"):
-                    self._store.clear_theater_link(card["id"])
+                    await self._drop_stale_theater_link(card["id"])
                     return Err(SdkError(f"导入小剧场失败：{result.get('reason') or '未知错误'}"))
                 story = result.get("package") or {}
 
@@ -1086,16 +1110,23 @@ class NekoTavernPlugin(NekoPluginBase):
         except theater_client.TheaterClientError as exc:
             return Err(SdkError(str(exc)))
 
+        def _rows(payload: Any) -> list[dict[str, Any]]:
+            # 后端返回体异常（非对象 / stories 非列表 / 行非对象）时按空处理，不在 .get 处崩溃。
+            if not isinstance(payload, dict):
+                return []
+            rows = payload.get("stories")
+            return [row for row in (rows if isinstance(rows, list) else []) if isinstance(row, dict)]
+
         by_id: dict[str, dict[str, Any]] = {}
-        for row in (installed.get("stories") or []) + (memory.get("stories") or []):
+        for row in _rows(installed) + _rows(memory):
             summary = theater_pack.summarize_story(row)
             if summary.get("story_id"):
                 by_id[summary["story_id"]] = summary
+        char_a = installed.get("character_id") if isinstance(installed, dict) else None
+        char_b = memory.get("character_id") if isinstance(memory, dict) else None
         return Ok({
             "stories": list(by_id.values()),
-            "character_id": str(
-                installed.get("character_id") or memory.get("character_id") or ""
-            ),
+            "character_id": str(char_a or char_b or ""),
         })
 
     @ui.action(
@@ -1134,10 +1165,15 @@ class NekoTavernPlugin(NekoPluginBase):
             card = self._store.get_card(target)
             existing = str((card.get("session") or {}).get("summary") or "").strip()
             new = model.sanitize_text(summary, model.MAX_DESCRIPTION)
-            if existing and new and existing != new:
-                merged = f"{existing}\n{new}"
+            # 幂等：同一段文本已经作为独立一行存在时不再追加，避免面板双击 / 重复调用堆出重复行。
+            if not new:
+                merged = existing
+            elif not existing:
+                merged = new
+            elif new in existing.split("\n"):
+                merged = existing
             else:
-                merged = new or existing
+                merged = f"{existing}\n{new}"
             # 追加场景下新内容在尾部；超限时保留尾部（新摘要），截断头部旧摘要，
             # 避免旧摘要占满上限后新内容被静默丢弃。
             if len(merged) > model.MAX_DESCRIPTION:
@@ -1327,12 +1363,13 @@ class NekoTavernPlugin(NekoPluginBase):
             "type": "object",
             "properties": {
                 "card_id": {"type": "string", "description": "目标角色卡 id"},
-                "confirmed": {"type": "boolean", "description": "确认删除，面板默认 true"},
+                "confirmed": {"type": "boolean", "description": "确认删除；开启破坏性确认时必须为 true（面板会显式传入）"},
             },
             "required": ["card_id"],
         },
     )
-    async def delete_card_ui(self, card_id: str = "", confirmed: bool = True, **_):
+    async def delete_card_ui(self, card_id: str = "", confirmed: bool = False, **_):
+        # 默认 False：薄包装与 delete_card 共用同一道破坏性确认闸口，插件间 / 直接调用不传 confirmed 不会绕过确认。
         return await self.delete_card(card_id=card_id, confirmed=confirmed)
 
     @ui.action(
@@ -1377,13 +1414,13 @@ class NekoTavernPlugin(NekoPluginBase):
             "properties": {
                 "note_id": {"type": "string", "description": "备注 id"},
                 "card_id": {"type": "string", "description": "目标角色卡 id，留空取当前角色"},
-                "confirmed": {"type": "boolean", "description": "确认删除，面板默认 true"},
+                "confirmed": {"type": "boolean", "description": "确认删除；开启破坏性确认时必须为 true（面板会显式传入）"},
             },
             "required": ["note_id"],
         },
     )
     async def delete_note_ui(self, note_id: str = "", card_id: str = "",
-                             confirmed: bool = True, **_):
+                             confirmed: bool = False, **_):
         return await self.delete_session_note(
             note_id=note_id, card_id=card_id, confirmed=confirmed)
 
@@ -1470,10 +1507,10 @@ class NekoTavernPlugin(NekoPluginBase):
             "type": "object",
             "properties": {
                 "snippet_id": {"type": "string", "description": "话术 id"},
-                "confirmed": {"type": "boolean", "description": "确认删除，面板默认 true"},
+                "confirmed": {"type": "boolean", "description": "确认删除；开启破坏性确认时必须为 true（面板会显式传入）"},
             },
             "required": ["snippet_id"],
         },
     )
-    async def delete_snippet_ui(self, snippet_id: str = "", confirmed: bool = True, **_):
+    async def delete_snippet_ui(self, snippet_id: str = "", confirmed: bool = False, **_):
         return await self.delete_snippet(snippet_id=snippet_id, confirmed=confirmed)

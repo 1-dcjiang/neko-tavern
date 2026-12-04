@@ -10,10 +10,9 @@
 | ``id`` | ``meta.story_id``（派生 ``tv_<id>``，符合后端 id 正则） |
 | ``name`` | ``meta.title``、``intro.catgirl_identity`` 前缀、起始幕 ``chapter`` |
 | ``creator`` | ``meta.author`` |
-| ``scenario`` + 常驻世界书条目 | ``intro.background`` |
+| ``scenario`` + 常驻世界书条目 + 话术片段（可选） | ``intro.background``（字节预算内公平分配，场景最多占一半） |
 | ``description`` + ``personality`` | ``intro.catgirl_identity`` 主体、``catgirl_binding.role_overlay`` |
 | ``first_mes`` / ``greetings[0]`` | 起始幕 ``story_beat.summary``（开场场景） |
-| 话术片段（可选） | 汇入 ``intro.background`` 作为身份/开场素材 |
 | 固定数值 | ``metric_schema.affection``（好感度，0..100，隐藏） |
 
 兜底结构：单个起始幕 + 双宽松结局（亲近 / 距离），两条路线按好感度阈值分流。
@@ -36,31 +35,33 @@ _TURN_LIMIT = 3
 # 后端 Actor 单字段上限 384 token（MAX_ACTOR_PROMPT_FIELD_TOKENS）。
 # 计数口径：tiktoken 可用时按 BPE；不可用时降级为“按 UTF-8 字节加权”的启发式，
 # 且 BPE token 数不会超过输入字节数。因此按 UTF-8 字节数设安全预算并留余量，
-# 两套计数下都不会超限。
+# 两套计数下都不会超限。must_happen 等列表项后端单项上限 80 token，插件写入的都是固定短句，无需再截断。
 _FIELD_MAX_BYTES = 320
-# must_happen 等列表项后端单项上限 80 token，字节预算再留余量。
-_LIST_ITEM_MAX_BYTES = 70
 
-# 单段作者文本保守上限，避开 Actor 固定输入预算
+# 单段作者文本进入装配前的保守上限，避开 Actor 固定输入预算
 _MAX_PACKAGE_FIELD = 2000
-_MAX_BACKGROUND = 1600
+_BACKGROUND_SEPARATOR = "\n\n"
 
 
 def _text(value: Any, limit: int = _MAX_PACKAGE_FIELD) -> str:
     return model.sanitize_text(value, limit, keep_newlines=True)
 
 
+def _bytes(text: str) -> int:
+    return len(text.encode("utf-8", "ignore"))
+
+
 def _truncate_bytes(text: Any, max_bytes: int) -> str:
     """按 UTF-8 字节预算在完整字符边界处截断，避免切出半个字符。"""
-    if text is None:
+    if text is None or max_bytes <= 0:
         return ""
     text = str(text)
-    if len(text.encode("utf-8", "ignore")) <= max_bytes:
+    if _bytes(text) <= max_bytes:
         return text
     out: list[str] = []
     used = 0
     for ch in text:
-        weight = len(ch.encode("utf-8", "ignore"))
+        weight = _bytes(ch)
         if used + weight > max_bytes:
             break
         out.append(ch)
@@ -74,35 +75,46 @@ def _worldbook_constants(card: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _intro_background(card: dict[str, Any], snippets: list[dict[str, Any]] | None = None) -> str:
-    blocks: list[str] = [_text(card.get("scenario", ""), 1200)]
-    for entry in sorted(_worldbook_constants(card), key=lambda e: e.get("order", 0)):
+    """装配 ``intro.background``：场景 + 常驻世界书 + 话术，在字节预算内公平分配。
+
+    场景最多占一半预算；剩余预算在其余素材块之间均分，短块用不完的余额自动流向后续块。
+    这样 scenario 较长时世界书 / 话术仍能进入背景，而不是被先到先得的场景全部挤出。
+    """
+    scenario = _text(card.get("scenario", ""), 1200)
+    rest: list[str] = []
+    for entry in sorted(_worldbook_constants(card), key=lambda e: model.safe_order(e.get("order", 0))):
         content = _text(entry.get("content", ""), 1200)
         if content:
-            blocks.append(content)
+            rest.append(content)
     for snippet in snippets or []:
         if isinstance(snippet, dict):
             text = _text(snippet.get("snippet", ""), 400)
             if text:
-                blocks.append(text)
+                rest.append(text)
 
-    # 逐条累加字节预算：首块超预算则截断，后续块超预算则跳过，避免单块撑爆字段。
+    budget = _FIELD_MAX_BYTES
+    sep_bytes = _bytes(_BACKGROUND_SEPARATOR)
     kept: list[str] = []
     used = 0
-    sep = "\n\n"
-    sep_bytes = len(sep.encode("utf-8"))
-    for block in blocks:
-        if not block:
-            continue
-        block_bytes = len(block.encode("utf-8", "ignore"))
-        add = block_bytes if not kept else block_bytes + sep_bytes
-        if used + add > _FIELD_MAX_BYTES:
-            if not kept:
-                kept.append(_truncate_bytes(block, _FIELD_MAX_BYTES))
+
+    def _push(block: str, max_piece: int) -> None:
+        nonlocal used
+        piece = _truncate_bytes(block, max_piece)
+        if not piece:
+            return
+        used += _bytes(piece) + (sep_bytes if kept else 0)
+        kept.append(piece)
+
+    if scenario:
+        _push(scenario, budget // 2)
+    for index, block in enumerate(rest):
+        sep_cost = sep_bytes if kept else 0
+        room = budget - used
+        if room - sep_cost <= 0:
             break
-        kept.append(block)
-        used += add
-    joined = sep.join(kept)
-    return joined or "一段尚未展开的相遇。"
+        # 每块均分剩余预算；本块若没用完，差额会在下一轮重新均分给后续块
+        _push(block, (room - sep_cost) // (len(rest) - index))
+    return _BACKGROUND_SEPARATOR.join(kept) or "一段尚未展开的相遇。"
 
 
 def _identity_text(card: dict[str, Any]) -> str:

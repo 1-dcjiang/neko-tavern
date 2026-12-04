@@ -96,15 +96,14 @@ ST 卡 → v2.2 包映射：
 | `id` | `meta.story_id`（派生 `tv_<id>`） |
 | `name` | `meta.title`、`intro.catgirl_identity` 前缀、起始幕 `chapter` |
 | `creator` | `meta.author` |
-| `scenario` + 常驻世界书条目 | `intro.background` |
+| `scenario` + 常驻世界书条目 + 话术片段 | `intro.background`（字节预算内公平分配，场景最多占一半） |
 | `description` + `personality` | `intro.catgirl_identity` 主体、`catgirl_binding.role_overlay` |
 | `first_mes` / `greetings[0]` | 起始幕 `story_beat.summary` |
-| 话术片段 | 汇入 `intro.background` |
 | 固定数值 | `metric_schema.affection`（0..100，隐藏） |
 
 兜底结构：单个起始幕 + 双宽松结局（亲近 / 距离，按好感度 70 阈值分流）。
 
-契约截断：后端 Actor 单字段上限 384 token；计数在 tiktoken 可用时按 BPE，不可用时按 UTF-8 字节加权启发式，且 BPE token 数不超过输入字节数。转换层按 UTF-8 字节预算 320 设限并在完整字符边界截断；背景逐条累加预算，首块超预算截断、后续块超预算跳过。
+契约截断：后端 Actor 单字段上限 384 token；计数在 tiktoken 可用时按 BPE，不可用时按 UTF-8 字节加权启发式，且 BPE token 数不超过输入字节数。转换层按 UTF-8 字节预算 320 设限并在完整字符边界截断；背景按「场景最多占一半 → 其余素材均分剩余预算，短块余额自动流向后续块」分配，避免场景把世界书 / 话术全部挤出。
 
 剧场入口（仅面板动作，不挂 `@llm_tool`）：
 
@@ -115,7 +114,8 @@ ST 卡 → v2.2 包映射：
 ## 文本与标签约定
 
 - `sanitize_text`：去掉非法控制字符（替换为空格，避免相邻词粘连），按行折叠空白并 trim，按字段上限截断；正文保留换行，标签 / 标签类字段折叠为单行。
-- 标签白名单：中文 / 字母 / 数字 / 下划线 / 短横线，去重保序，上限 12 个；非法标签丢弃。
+- 标签白名单：任意语言的字母 / 数字（Unicode L* / N*，含中文、日文假名、韩文谚文、带变音符的拉丁字母）、下划线 / 短横线，匹配前做 NFC 归一；字符串与列表元素均按中英文逗号 / 分号 / 顿号切分，去重保序，上限 12 个；含空格 / 符号 / emoji 的非法标签丢弃。
+- 存档修复：加载时除过滤非 dict 世界书条目外，还逐条归一 `order` / `keys` / `constant` 等内部字段；`theater_links` 只保留挂在现存卡片上、含 `story_id` 的对象值。
 - 好感度钳制在 -100 ~ 100。
 - 各字段长度 / 条目数量上限见 `tavern_model.py` 顶部常量。
 

@@ -39,7 +39,7 @@
   "entry.delete_snippet.description": "Delete one quick-reply snippet; confirmed=true is required when destructive confirmation is enabled.",
 
   "entry.send_to_theater.name": "Send to theater",
-  "entry.send_to_theater.description": "Panel only: convert the active card into a Numeric v2.2 script and import it into the native theater. Turn flow and memory isolation are handled by the native theater engine; the host's own memory is not written.",
+  "entry.send_to_theater.description": "Panel only: convert the active card into a Numeric v2.2 script and import it into the native theater; an existing script for the same card is reused. force=true re-imports from the latest card after deleting the existing script (and its play records), which requires confirmed=true when destructive confirmation is on. Turn flow and memory isolation are handled by the native theater engine; the host's own memory is not written.",
   "entry.theater_stories.name": "List theater scripts",
   "entry.theater_stories.description": "Panel only: read scripts already installed in the native theater and their character identities (reverse read; read-only, the theater is not modified).",
   "entry.remember_theater_summary.name": "Save theater relationship summary",
@@ -82,12 +82,5 @@
   "ui.send_to_theater.label": "Send to theater",
   "ui.theater_stories.label": "Read theater scripts",
   "ui.remember_theater_summary.label": "Save theater summary",
-  "ui.open_theater.label": "Open theater",
-  "ui.tab.cards": "Cards",
-  "ui.tab.session": "Session",
-  "ui.tab.snippets": "Snippets",
-  "ui.tab.theater": "Theater",
-  "ui.tab.settings": "Settings",
-  "status.empty_cards": "No cards yet. Create or import a tavern card first.",
-  "status.no_active": "No active character card."
+  "ui.open_theater.label": "Open theater"
 }

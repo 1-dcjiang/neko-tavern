@@ -200,39 +200,31 @@ export default function Panel(props: PluginSurfaceProps<State>) {
   }
 
   // 会话档案表单：useLocalState 的 useState 槽位不随 key 重置，单纯换 key 仍会残留旧卡草稿。
-  // 草稿连同绑定角色 id、后端快照时间一起存；切卡或后端被外部更新后，渲染值回落当前卡档案，
-  // 既避免把旧卡内容写进新卡，也避免剧场追加摘要后被旧草稿覆盖。
+  // 草稿连同绑定角色 id、起草时的服务端值（base）一起存：切卡或该字段被外部（模型工具 / 剧场回写）
+  // 改动后，渲染值回落当前卡档案；而备注增删、好感度更新等不相关操作不会误伤未保存的摘要草稿。
+  const serverAffection = Number(active?.session?.affection ?? 0)
+  const serverSummary = active?.session?.summary ?? ""
   const [noteText, setNoteText] = useLocalState("f_note", () => "")
   const [noteTag, setNoteTag] = useLocalState("f_notetag", () => "")
   const [affDraft, setAffDraft] = useLocalState("f_aff_draft", () => ({
     cardId: active?.id ?? "",
-    value: Number(active?.session?.affection ?? 0),
-    updatedAt: active?.session?.updated_at ?? 0,
+    value: serverAffection,
+    base: serverAffection,
   }))
   const [sumDraft, setSumDraft] = useLocalState("f_sum_draft", () => ({
     cardId: active?.id ?? "",
-    value: active?.session?.summary ?? "",
-    updatedAt: active?.session?.updated_at ?? 0,
+    value: serverSummary,
+    base: serverSummary,
   }))
 
-  const affStale = affDraft.cardId !== (active?.id ?? "")
-  const sumStale =
-    sumDraft.cardId !== (active?.id ?? "") ||
-    (active?.session?.updated_at ?? 0) !== sumDraft.updatedAt
-  const affection = affStale ? Number(active?.session?.affection ?? 0) : affDraft.value
-  const summary = sumStale ? (active?.session?.summary ?? "") : sumDraft.value
+  const affStale = affDraft.cardId !== (active?.id ?? "") || affDraft.base !== serverAffection
+  const sumStale = sumDraft.cardId !== (active?.id ?? "") || sumDraft.base !== serverSummary
+  const affection = affStale ? serverAffection : affDraft.value
+  const summary = sumStale ? serverSummary : sumDraft.value
   const setAffection = (v: number) =>
-    setAffDraft((prev: { cardId: string; value: number; updatedAt: number }) => ({
-      cardId: active?.id ?? "",
-      value: v,
-      updatedAt: prev.updatedAt,
-    }))
+    setAffDraft(() => ({ cardId: active?.id ?? "", value: v, base: serverAffection }))
   const setSummary = (v: string) =>
-    setSumDraft((prev: { cardId: string; value: string; updatedAt: number }) => ({
-      cardId: active?.id ?? "",
-      value: v,
-      updatedAt: prev.updatedAt,
-    }))
+    setSumDraft(() => ({ cardId: active?.id ?? "", value: v, base: serverSummary }))
 
   // 话术表单
   const [snLabel, setSnLabel] = useLocalState("f_snlabel", () => "")
@@ -273,7 +265,9 @@ export default function Panel(props: PluginSurfaceProps<State>) {
       first_mes: firstMes,
       mes_example: mesExample,
       system_prompt: systemPrompt,
-      tags: tagsText.split(",").map((s: string) => s.trim()).filter(Boolean),
+      // 与后端 normalize_tags 共用一套分隔符（中英文逗号 / 分号 / 顿号），
+      // 否则“猫，傲娇”会被当成一条标签送进去、整条被白名单丢弃。
+      tags: tagsText.split(/[,，;；、]/).map((s: string) => s.trim()).filter(Boolean),
     },
   }
 
@@ -422,8 +416,17 @@ export default function Panel(props: PluginSurfaceProps<State>) {
                 onResult={(res: any) => {
                   const c = res?.value?.card ?? res?.card
                   if (c?.id) {
+                    // 用后端落库值回填表单：超长文本被截断 / 标签被清洗后，表单与存档保持一致，
+                    // 避免表单残留未落库的内容、再次保存时又被当作"修改"。
                     setLoadedFor(c.id)
                     if (c.name) setName(c.name)
+                    if (typeof c.description === "string") setDescription(c.description)
+                    if (typeof c.personality === "string") setPersonality(c.personality)
+                    if (typeof c.scenario === "string") setScenario(c.scenario)
+                    if (typeof c.first_mes === "string") setFirstMes(c.first_mes)
+                    if (typeof c.mes_example === "string") setMesExample(c.mes_example)
+                    if (typeof c.system_prompt === "string") setSystemPrompt(c.system_prompt)
+                    if (Array.isArray(c.tags)) setTagsText(c.tags.join(", "))
                   }
                 }}
               >

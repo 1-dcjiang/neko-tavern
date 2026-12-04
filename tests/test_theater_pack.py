@@ -193,3 +193,35 @@ def test_summarize_story_reads_display_and_intro() -> None:
     assert summary["memory_only"] is True
     assert summary["catgirl_identity"] == "投影名，旧"
     assert summary["background"] == "bg2"
+
+
+def test_background_budget_not_monopolized_by_long_scenario() -> None:
+    """场景超长时最多占一半预算，常驻世界书与话术仍能进入背景，且总字节不超预算。"""
+    card = model.make_card({
+        "name": "星野汐",
+        "scenario": "夜" * 400,
+        "worldbook": [
+            {"keys": ["麦茶"], "content": "麦茶总是温的。" + "茶" * 60, "constant": True, "order": 1},
+        ],
+    })
+    package = pack.build_numeric_package(
+        card, snippets=[{"label": "口癖", "snippet": "尾音上扬。" + "音" * 60}],
+    )
+    background = package["intro"]["background"]
+    assert background.startswith("夜")
+    assert "麦茶总是温的" in background
+    assert "尾音上扬。" in background
+    assert len(background.encode("utf-8")) <= pack._FIELD_MAX_BYTES
+
+
+def test_background_short_blocks_donate_leftover_budget() -> None:
+    """短块用不完的份额流向后续块：最后一块能用到剩余预算，而不是被均分上限卡死。"""
+    card = model.make_card({
+        "name": "星野汐",
+        "worldbook": [{"keys": ["a"], "content": "短条目", "constant": True, "order": 1}],
+    })
+    package = pack.build_numeric_package(card, snippets=[{"label": "长", "snippet": "长" * 200}])
+    short, _, long = package["intro"]["background"].partition("\n\n")
+    assert short == "短条目"
+    # 320 - 9（短条目）- 2（分隔符）= 309 字节 → 103 个汉字
+    assert long == "长" * 103

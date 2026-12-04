@@ -748,3 +748,108 @@ def test_failed_update_rolls_back_memory_to_persisted_snapshot() -> None:
 
     # 内存已回滚：失败的更新没有残留，卡片仍是落盘时的旧描述
     assert plugin._store.get_card(card_id)["description"] == "旧描述"
+
+
+def test_delete_ui_wrappers_require_confirmation_by_default() -> None:
+    """面板薄包装与 AI 入口共用确认闸口：不传 confirmed 不会绕过破坏性确认。"""
+    plugin = _make_plugin()
+    _run(plugin.on_startup())
+    card_id = _activate_card(plugin, "露娜")
+    note = _run(plugin.add_session_note(text="备注", card_id=card_id)).value["note"]
+    snippet = _run(plugin.create_snippet(label="口癖", snippet="尾音")).value["snippet"]
+
+    assert _run(plugin.delete_card_ui(card_id=card_id)).ok is False
+    assert _run(plugin.delete_note_ui(note_id=note["id"], card_id=card_id)).ok is False
+    assert _run(plugin.delete_snippet_ui(snippet_id=snippet["id"])).ok is False
+    assert any(c["id"] == card_id for c in plugin._store.list_cards())
+    assert len(plugin._store.get_card(card_id)["session"]["notes"]) == 1
+    assert len(plugin._store.list_snippets()) == 1
+    # 面板显式传 confirmed=true 时正常执行
+    assert _run(plugin.delete_snippet_ui(snippet_id=snippet["id"], confirmed=True)).ok is True
+
+
+def test_create_card_accepts_post_history_instructions() -> None:
+    """create 与 update 的可写字段一致：post_history_instructions 可在新建时写入。"""
+    plugin = _make_plugin()
+    _run(plugin.on_startup())
+    created = _run(plugin.create_card(name="露娜", post_history_instructions="保持口吻"))
+    assert created.ok is True
+    assert created.value["card"]["post_history_instructions"] == "保持口吻"
+
+
+def test_activate_card_refreshes_open_theater_action() -> None:
+    """切卡后列表动作「进入小剧场」重新注册，不再指向上一张卡的剧本。"""
+    plugin = _make_plugin()
+    _run(plugin.on_startup())
+    card_id = _activate_card(plugin, "露娜")
+    story_id = f"tv_{card_id}"[:128]
+    plugin._theater = FakeTheater(stories=[{"story_id": story_id, "title": "露娜"}])
+    assert _run(plugin.send_to_theater()).ok is True
+    assert plugin.list_actions[0]["target"].endswith(f"story_id={story_id}")
+
+    other = _run(plugin.create_card(name="赛琳娜")).value["card"]["id"]
+    assert _run(plugin.activate_card(card_id=other)).ok is True
+    assert plugin.list_actions[0]["target"] == "http://127.0.0.1:48911/theater"
+
+
+def test_send_to_theater_failure_persists_cleared_link() -> None:
+    """送入失败清理陈旧映射后立即落盘，不等到下一次成功写盘。"""
+    store = FakeStore()
+    plugin = _make_plugin(store)
+    _run(plugin.on_startup())
+    card_id = _activate_card(plugin, "露娜")
+    story_id = f"tv_{card_id}"[:128]
+    fake = FakeTheater(
+        stories=[{"story_id": story_id, "title": "露娜"}],
+        import_error=theater_client.TheaterClientError("HTTP 502：导入编译被拒"),
+    )
+    plugin._theater = fake
+    assert _run(plugin.send_to_theater(force=True, confirmed=True)).ok is False
+    assert card_id not in (store.data["state"].get("theater_links") or {})
+
+
+def test_dashboard_context_survives_corrupt_theater_links() -> None:
+    """持久化里的 theater_links 值被手改成字符串：面板上下文仍能加载，不再整体不可用。"""
+    store = FakeStore({"state": {
+        "active_card_id": "c1",
+        "cards": [{"id": "c1", "name": "汐"}],
+        "snippets": [],
+        "theater_links": {"c1": "garbage"},
+    }})
+    plugin = _make_plugin(store)
+    _run(plugin.on_startup())
+    ctx = _run(plugin.dashboard_context())
+    assert ctx["theater_links"] == {}
+    assert ctx["theater_url"] == "http://127.0.0.1:48911/theater"
+
+
+def test_theater_stories_tolerates_non_dict_payload() -> None:
+    """剧场返回体不是对象 / stories 不是列表 / 行不是对象时按空处理，不在 .get 处崩溃。"""
+
+    class WeirdTheater(FakeTheater):
+        def list_stories(self):
+            return ["not", "a", "dict"]
+
+        def list_memory_stories(self):
+            return {"stories": ["x", {"story_id": "tv_ok", "title": "有效行"}]}
+
+    plugin = _make_plugin()
+    _run(plugin.on_startup())
+    plugin._theater = WeirdTheater()
+    res = _run(plugin.theater_stories())
+    assert res.ok is True
+    assert [s["story_id"] for s in res.value["stories"]] == ["tv_ok"]
+    assert res.value["character_id"] == ""
+
+
+def test_remember_theater_summary_is_idempotent_for_same_text() -> None:
+    """同一段摘要重复保存（面板双击 / 重复调用）不会堆出重复行。"""
+    plugin = _make_plugin()
+    _run(plugin.on_startup())
+    created = _run(plugin.create_card(name="露娜"))
+    card_id = created.value["card"]["id"]
+    _run(plugin.set_session_summary(summary="初遇。", card_id=card_id))
+    for _ in range(2):
+        assert _run(plugin.remember_theater_summary(card_id=card_id, summary="并肩作战。")).ok is True
+    summary = plugin._store.get_card(card_id)["session"]["summary"]
+    assert summary.count("并肩作战。") == 1

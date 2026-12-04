@@ -56,7 +56,7 @@ def _decode_chara(raw: bytes) -> dict[str, Any]:
     candidates.append(text.encode("utf-8"))
     for candidate in candidates:
         try:
-            loaded = json.loads(candidate.decode("utf-8"))
+            loaded = json.loads(candidate.decode("utf-8-sig"))
             if isinstance(loaded, dict):
                 return loaded
         except Exception:
@@ -154,13 +154,16 @@ def parse_st_card(source: str | bytes | dict[str, Any]) -> dict[str, Any]:
         data = bytes(source)
         if data.startswith(PNG_SIGNATURE):
             chunks = _parse_png_text_chunks(data)
-            raw_bytes = chunks.get("chara") or chunks.get("chara_char")
+            # V3 规范的 PNG 同时写入 ccv3（V3 原文）与 chara（向下兼容的 V2 副本）；
+            # 优先读 ccv3 以保留 V3 字段，缺失时回退 chara / chara_char（部分导出工具的别名）。
+            raw_bytes = chunks.get("ccv3") or chunks.get("chara") or chunks.get("chara_char")
             if raw_bytes is None:
-                raise CardImportError("PNG 中未找到 chara 角色卡数据")
+                raise CardImportError("PNG 中未找到 chara / ccv3 角色卡数据")
             raw = _decode_chara(raw_bytes)
         else:
             try:
-                raw = json.loads(data.decode("utf-8"))
+                # utf-8-sig：Windows 记事本等工具保存的 JSON 常带 BOM，strict utf-8 解码会把 BOM 当成非法前导字符
+                raw = json.loads(data.decode("utf-8-sig"))
             except Exception as exc:
                 raise CardImportError(f"文件既不是 PNG 也不是合法 JSON：{exc}") from exc
     elif isinstance(source, str):
@@ -168,7 +171,8 @@ def parse_st_card(source: str | bytes | dict[str, Any]) -> dict[str, Any]:
         if not text:
             raise CardImportError("角色卡内容为空")
         try:
-            raw = json.loads(text)
+            # 粘贴的 JSON 文本同样可能带 BOM（U+FEFF），json.loads 会直接报错，先剥掉
+            raw = json.loads(text.lstrip("\ufeff"))
         except Exception as exc:
             raise CardImportError(f"角色卡不是合法 JSON：{exc}") from exc
     else:

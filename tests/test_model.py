@@ -162,3 +162,52 @@ def test_update_card_rejects_empty_name_keeps_original() -> None:
     assert "name" not in applied
     assert card["name"] == "原名"
     assert card["description"] == "新描述"
+
+
+def test_tags_accept_other_scripts_and_nfc_normalization() -> None:
+    """标签白名单覆盖任意语言字母（日文假名 / 韩文 / 带变音符拉丁字母），分解形式经 NFC 归一后保留。"""
+    for tag in ("ツンデレ", "츤데레", "café", "Éclair", "猫娘-01_x"):
+        assert model.sanitize_tag(tag) == tag, tag
+    # 分解形式（e + 组合重音）与组合形式归一后是同一个标签
+    assert model.sanitize_tag("cafe\u0301") == "café"
+    # 空格 / 符号 / emoji 仍被拒绝
+    for bad in ("has space", "a/b", "tag!", "🐱"):
+        assert model.sanitize_tag(bad) == "", bad
+
+
+def test_normalize_tags_splits_list_items_on_separators() -> None:
+    """列表元素内部的中英文逗号 / 分号 / 顿号也会切分，不再整条被白名单丢弃。"""
+    assert model.normalize_tags(["猫，傲娇", "夜; 星", "a、b", "猫"]) == ["猫", "傲娇", "夜", "星", "a", "b"]
+    assert model.normalize_tags("猫，傲娇") == ["猫", "傲娇"]
+    assert model.normalize_keys("月，夜;星") == ["月", "夜", "星"]
+
+
+def test_normalize_greetings_drops_dirty_elements() -> None:
+    """None / 数字 / 空白 / 纯控制字符不再被 str() 成 "None" / "42" 或产出空开场白。"""
+    assert model.normalize_greetings([None, 42, "ok", "  ", "\x01\x02"]) == ["ok"]
+
+
+def test_update_card_fields_skips_unchanged_values() -> None:
+    """原值回写不计入 applied、不刷新 updated_at；世界书内容相同（仅 id 不同）视为未改动。"""
+    card = model.make_card({
+        "name": "汐", "description": "描述", "tags": ["猫"],
+        "worldbook": [{"keys": ["月"], "content": "条目", "constant": True, "order": 1}],
+    })
+    stamp = card["updated_at"]
+    applied = model.update_card_fields(card, {
+        "name": "汐", "description": "描述", "tags": ["猫"],
+        "worldbook": [{"keys": ["月"], "content": "条目", "constant": True, "order": 1}],
+    })
+    assert applied == []
+    assert card["updated_at"] == stamp
+    applied = model.update_card_fields(card, {"description": "新描述", "tags": ["猫", "夜"]})
+    assert applied == ["description", "tags"]
+    assert card["updated_at"] >= stamp
+
+
+def test_search_cards_tolerates_non_string_query() -> None:
+    """模型把 query 传成数字 / 列表时不过滤崩溃。"""
+    cards = [model.make_card({"name": "汐", "tags": ["猫"]})]
+    assert model.search_cards(cards, 123) == []
+    assert model.search_cards(cards, None) == cards
+    assert model.search_cards(cards, ["猫"]) == []

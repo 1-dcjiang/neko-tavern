@@ -185,3 +185,30 @@ def test_import_skips_disabled_worldbook_entries() -> None:
     assert result["meta"]["worldbook_entries"] == 1
     assert result["meta"]["worldbook_disabled"] == 2
     assert any("2 条禁用" in w for w in result["meta"]["warnings"])
+
+
+def _make_png_with_chunks(pairs: list[tuple[str, dict]]) -> bytes:
+    ihdr = struct.pack(">IIBBBBB", 1, 1, 8, 6, 0, 0, 0)
+    png = b"\x89PNG\r\n\x1a\n" + _png_chunk(b"IHDR", ihdr)
+    for key, card in pairs:
+        raw = base64.b64encode(json.dumps(card, ensure_ascii=False).encode("utf-8"))
+        png += _png_chunk(b"tEXt", key.encode("latin1") + b"\x00" + raw)
+    return png + _png_chunk(b"IEND", b"")
+
+
+def test_import_png_prefers_ccv3_block() -> None:
+    """V3 规范的 PNG 同时写 ccv3 与向下兼容的 chara：优先读 ccv3；只有 ccv3 的 PNG 也能导入。"""
+    v3 = {"spec": "chara_card_v3", "data": {**V2_CARD["data"], "name": "V3 名字"}}
+    v2 = {"spec": "chara_card_v2", "data": {**V2_CARD["data"], "name": "V2 名字"}}
+    assert parse_st_card(_make_png_with_chunks([("chara", v2), ("ccv3", v3)]))["card"]["name"] == "V3 名字"
+    assert parse_st_card(_make_png_with_chunks([("ccv3", v3)]))["card"]["name"] == "V3 名字"
+    assert parse_st_card(_make_png_with_chunks([("chara", v2)]))["card"]["name"] == "V2 名字"
+    with pytest.raises(CardImportError):
+        parse_st_card(_make_png_with_chunks([]))
+
+
+def test_import_json_with_bom() -> None:
+    """带 BOM 的 JSON（Windows 记事本常见）：文件字节与粘贴文本两条路径都能导入。"""
+    body = json.dumps(V1_CARD, ensure_ascii=False).encode("utf-8")
+    assert parse_st_card(b"\xef\xbb\xbf" + body)["card"]["name"] == "露娜"
+    assert parse_st_card("\ufeff" + body.decode("utf-8"))["card"]["name"] == "露娜"
