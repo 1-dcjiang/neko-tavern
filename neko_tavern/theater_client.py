@@ -11,9 +11,11 @@ CSRF 放行规则（对照宿主 ``_validate_local_mutation_request``）：
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import ssl
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -36,6 +38,8 @@ class TheaterClient:
         ).rstrip("/")
         self._timeout = timeout
         self._token: str | None = None
+        # 并发取 / 清 token 时串行化，避免重复取 token 或多重试。
+        self._token_lock = threading.Lock()
         # 回环地址不走系统代理；显式空 ProxyHandler 绕过 getproxies()。
         self._opener = urllib.request.build_opener(
             urllib.request.ProxyHandler({}),
@@ -52,12 +56,15 @@ class TheaterClient:
     def _ensure_token(self) -> str:
         if self._token:
             return self._token
-        data = self._request("GET", _TOKEN_PATH)
-        token = str((data or {}).get("autostart_csrf_token") or "")
-        if not token:
-            raise TheaterClientError("未能从 page_config 获取 CSRF token")
-        self._token = token
-        return token
+        with self._token_lock:
+            if self._token:
+                return self._token
+            data = self._request("GET", _TOKEN_PATH)
+            token = str((data or {}).get("autostart_csrf_token") or "")
+            if not token:
+                raise TheaterClientError("未能从 page_config 获取 CSRF token")
+            self._token = token
+            return token
 
     def _request(
         self,
@@ -100,6 +107,10 @@ class TheaterClient:
             raise TheaterClientError(f"HTTP {exc.code}{detail}：剧场请求被拒绝") from exc
         except urllib.error.URLError as exc:
             raise TheaterClientError(f"剧场后端不可达：{exc.reason}") from exc
+        except (OSError, http.client.HTTPException) as exc:
+            # 读超时、连接重置、远端断开等网络层异常统一转成客户端错误，
+            # 避免裸异常冒泡到面板显示成不友好的堆栈。
+            raise TheaterClientError(f"剧场后端连接中断：{exc}") from exc
 
         if not body:
             return {}

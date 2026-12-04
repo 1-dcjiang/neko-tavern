@@ -666,12 +666,44 @@ def test_send_to_theater_force_reimports_after_delete() -> None:
         import_package={"ok": True, "package": {"story_id": story_id, "title": "露娜"}},
     )
     plugin._theater = fake
-    res = _run(plugin.send_to_theater(force=True))
+    res = _run(plugin.send_to_theater(force=True, confirmed=True))
 
     assert res.ok is True
     assert res.value["reused"] is False
     assert fake.delete_calls == 1
     assert fake.import_calls == 1
+
+
+def test_send_to_theater_force_requires_confirmation() -> None:
+    """force 重新送入属于破坏性操作：开启确认闸口时未传 confirmed=true 直接拒绝。"""
+    plugin = _make_plugin()
+    _run(plugin.on_startup())
+    _activate_card(plugin, "露娜")
+
+    plugin._theater = FakeTheater(stories=[])
+    res = _run(plugin.send_to_theater(force=True))
+
+    assert res.ok is False
+    assert "confirmed" in res.error.message
+
+
+def test_send_to_theater_force_import_failure_clears_stale_link() -> None:
+    """旧剧本已删、新剧本导入失败：清掉指向已删剧本的陈旧映射，直达链接不落空。"""
+    plugin = _make_plugin()
+    _run(plugin.on_startup())
+    card_id = _activate_card(plugin, "露娜")
+    story_id = f"tv_{card_id}"[:128]
+
+    err = theater_client.TheaterClientError("HTTP 502：导入编译被拒")
+    fake = FakeTheater(stories=[{"story_id": story_id, "title": "露娜"}], import_error=err)
+    plugin._theater = fake
+
+    res = _run(plugin.send_to_theater(force=True, confirmed=True))
+    assert res.ok is False
+    assert "导入编译被拒" in res.error.message
+    # 陈旧映射已清理，不再指向已删除的剧本
+    assert plugin._store.theater_link(card_id) is None
+    assert fake.delete_calls == 1
 
 
 def test_remember_theater_summary_appends_instead_of_overwriting() -> None:
@@ -699,3 +731,20 @@ def test_failed_write_rolls_back_memory_to_last_persisted() -> None:
     assert result.ok is False
     # 内存已回滚：失败的新建没有残留在内存库
     assert _run(plugin.list_cards()).value["count"] == 0
+
+
+def test_failed_update_rolls_back_memory_to_persisted_snapshot() -> None:
+    """更新写盘失败同样回滚到上一次落盘快照：失败改动不落内存、不被下次成功写入带落盘。"""
+    store = FakeStore()
+    plugin = _make_plugin(store)
+    _run(plugin.on_startup())
+    created = _run(plugin.create_card(name="露娜", description="旧描述"))
+    card_id = created.value["card"]["id"]
+
+    # 之后的写盘全部失败
+    store.fail_writes = True
+    result = _run(plugin.update_card(card_id=card_id, description="新描述"))
+    assert result.ok is False
+
+    # 内存已回滚：失败的更新没有残留，卡片仍是落盘时的旧描述
+    assert plugin._store.get_card(card_id)["description"] == "旧描述"

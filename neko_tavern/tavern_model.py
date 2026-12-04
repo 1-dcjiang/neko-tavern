@@ -83,6 +83,8 @@ def normalize_tags(values: Any) -> list[str]:
 def normalize_keys(values: Any) -> list[str]:
     if isinstance(values, str):
         values = re.split(r"[,，;；]", values)
+    elif not isinstance(values, (list, tuple)):
+        values = []
     keys: list[str] = []
     for raw in values or []:
         key = " ".join(str(raw or "").split())[:MAX_TAG]
@@ -219,22 +221,25 @@ def update_card_fields(card: dict[str, Any], fields: dict[str, Any]) -> list[str
         "system_prompt": (MAX_SYSTEM_PROMPT, True),
         "post_history_instructions": (MAX_POST_HISTORY, True),
     }
+    # 先在本地汇总新值，全部归一成功后再一次性写回卡片；
+    # 避免中途抛异常时文本字段已落内存、留下半截修改。
+    updates: dict[str, Any] = {}
     for key, (limit, keep_nl) in text_fields.items():
         if key in f:
             cleaned = sanitize_text(f[key], limit, keep_newlines=keep_nl)
             # 角色名不允许被清空：清洗后为空则保留原值，不覆盖。
             if key == "name" and not cleaned:
                 continue
-            card[key] = cleaned
+            updates[key] = cleaned
             applied.append(key)
     if "tags" in f:
-        card["tags"] = normalize_tags(f["tags"])
+        updates["tags"] = normalize_tags(f["tags"])
         applied.append("tags")
     if "greetings" in f:
-        card["greetings"] = normalize_greetings(f["greetings"])
+        updates["greetings"] = normalize_greetings(f["greetings"])
         applied.append("greetings")
     if "worldbook" in f and isinstance(f["worldbook"], list):
-        card["worldbook"] = [
+        updates["worldbook"] = [
             make_world_entry(
                 keys=e.get("keys"),
                 content=e.get("content", ""),
@@ -246,6 +251,8 @@ def update_card_fields(card: dict[str, Any], fields: dict[str, Any]) -> list[str
             if isinstance(e, dict)
         ][:MAX_WORLD_ENTRIES]
         applied.append("worldbook")
+    for key, value in updates.items():
+        card[key] = value
     if applied:
         card["updated_at"] = now_ts()
     return applied

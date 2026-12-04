@@ -56,7 +56,7 @@
 | 设置键 | 默认 | 范围 / 说明 |
 |---|---|---|
 | `enabled` | `true` | 关闭后所有入口与面板动作拒绝执行 |
-| `confirm_destructive` | `true` | 删除卡片 / 备注 / 话术需 `confirmed=true` |
+| `confirm_destructive` | `true` | 删除卡片 / 备注 / 话术、重新送入剧场（清既有剧本游玩记录）需 `confirmed=true` |
 | `include_worldbook_in_persona` | `true` | 人设装配是否纳入常驻世界书条目 |
 | `include_example_in_persona` | `false` | 人设装配是否纳入示例对话（默认关闭，避免挤占上下文） |
 | `max_cards` | `200` | 1~1000 |

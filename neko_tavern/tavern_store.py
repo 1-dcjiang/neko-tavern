@@ -30,6 +30,11 @@ def _ensure_card_shape(card: Any, seen_ids: set[str]) -> dict[str, Any] | None:
     for key in ("tags", "greetings", "worldbook"):
         if not isinstance(card.get(key), list):
             card[key] = []
+    # 元素类型过滤：tags/greetings 只留字符串，worldbook 只留 dict，
+    # 避免旧存档或手改数据里的脏元素在装配 / 搜索时抛 AttributeError / TypeError。
+    card["tags"] = [t for t in card["tags"] if isinstance(t, str)]
+    card["greetings"] = [g for g in card["greetings"] if isinstance(g, str)]
+    card["worldbook"] = [w for w in card["worldbook"] if isinstance(w, dict)]
     session = card.get("session")
     if not isinstance(session, dict):
         session = model._empty_session()
@@ -229,6 +234,10 @@ class TavernStore:
 
     def theater_link(self, card_id: str) -> dict[str, Any] | None:
         return (self._d.get("theater_links") or {}).get(card_id)
+
+    def clear_theater_link(self, card_id: str) -> None:
+        """删除指定卡片的剧场映射（剧本包由后端独立保管，此处只清插件侧映射）。"""
+        (self._d.get("theater_links") or {}).pop(card_id, None)
 
     def upsert_theater_link(self, card_id: str, story_id: str, title: str) -> dict[str, Any]:
         links = self._d.setdefault("theater_links", {})

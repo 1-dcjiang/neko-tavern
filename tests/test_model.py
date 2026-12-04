@@ -141,6 +141,13 @@ def test_normalize_tags_handles_non_iterable_without_raising() -> None:
     assert model.normalize_tags(["猫", 42]) == ["猫", "42"]
 
 
+def test_normalize_keys_handles_non_iterable_without_raising() -> None:
+    assert model.normalize_keys(123) == []
+    assert model.normalize_keys(None) == []
+    assert model.normalize_keys("月亮, 星空") == ["月亮", "星空"]
+    assert model.normalize_keys(["月", "星", "月"]) == ["月", "星"]
+
+
 def test_normalize_greetings_wraps_string_and_drops_garbage() -> None:
     assert model.normalize_greetings("单条开场") == ["单条开场"]
     assert model.normalize_greetings(None) == []

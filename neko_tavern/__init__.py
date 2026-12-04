@@ -922,10 +922,6 @@ class NekoTavernPlugin(NekoPluginBase):
 
     # ── 小剧场补齐层：复用原生 theater-numeric 独立会话引擎 ──────────────────
 
-    async def _theater_character_id(self) -> str:
-        data = await asyncio.to_thread(self._theater.list_stories)
-        return str(data.get("character_id") or "")
-
     def _theater_target_path(self, card_id: str = "") -> str:
         """推导本体小剧场直达相对路径；有对应剧本时带上 story_id，否则进选剧页。"""
         links = self._store.theater_links()
@@ -982,13 +978,18 @@ class NekoTavernPlugin(NekoPluginBase):
             "properties": {
                 "card_id": {"type": "string", "description": "角色卡 id，留空取当前激活角色"},
                 "force": {"type": "boolean", "description": "重新送入：先删除既有剧本，再按最新角色卡重新导入"},
+                "confirmed": {"type": "boolean", "description": "force 破坏性操作确认，面板默认 true"},
             },
         },
     )
-    async def send_to_theater(self, card_id: str = "", force: bool = False, **_):
+    async def send_to_theater(self, card_id: str = "", force: bool = False,
+                               confirmed: bool = False, **_):
         blocked = self._check_writable()
         if blocked:
             return Err(SdkError(blocked))
+        # 重新送入会级联删除既有剧本的会话 / 回执 / 归档，纳入破坏性操作确认闸口。
+        if force and self._settings.get("confirm_destructive", True) and self._destructive_blocked(confirmed):
+            return Err(SdkError("重新送入会删除既有剧本及其游玩记录：请确认后传 confirmed=true 再执行"))
         try:
             target = self._get_active_id(card_id)
             card = self._store.get_card(target)
@@ -1029,6 +1030,8 @@ class NekoTavernPlugin(NekoPluginBase):
             except theater_client.TheaterClientError as exc:
                 # 竞态 / 状态漂移：后端实际已存在，回读一次复用，不当作失败。
                 if "numeric_story_exists" not in str(exc):
+                    # 旧剧本已删、新剧本导入失败：清掉指向已删剧本的陈旧映射，避免直达链接落空。
+                    self._store.clear_theater_link(card["id"])
                     return Err(SdkError(str(exc)))
                 try:
                     existing = await asyncio.to_thread(self._theater.list_stories)
@@ -1036,19 +1039,24 @@ class NekoTavernPlugin(NekoPluginBase):
                 except theater_client.TheaterClientError:
                     story = None
                 if story is None:
+                    self._store.clear_theater_link(card["id"])
                     return Err(SdkError(str(exc)))
                 reused = True
             else:
                 if not result.get("ok"):
+                    self._store.clear_theater_link(card["id"])
                     return Err(SdkError(f"导入小剧场失败：{result.get('reason') or '未知错误'}"))
                 story = result.get("package") or {}
 
-        link = self._store.upsert_theater_link(
-            card["id"],
-            str(story.get("story_id") or story_id),
-            str(story.get("title") or card["name"]),
-        )
-        await self._persist()
+        try:
+            link = self._store.upsert_theater_link(
+                card["id"],
+                str(story.get("story_id") or story_id),
+                str(story.get("title") or card["name"]),
+            )
+            await self._persist()
+        except StoreError as exc:
+            return Err(SdkError(str(exc)))
         self._register_theater_action()
         return Ok({"story": story, "link": link, "reused": reused})
 
@@ -1130,6 +1138,10 @@ class NekoTavernPlugin(NekoPluginBase):
                 merged = f"{existing}\n{new}"
             else:
                 merged = new or existing
+            # 追加场景下新内容在尾部；超限时保留尾部（新摘要），截断头部旧摘要，
+            # 避免旧摘要占满上限后新内容被静默丢弃。
+            if len(merged) > model.MAX_DESCRIPTION:
+                merged = merged[-model.MAX_DESCRIPTION:]
             merged = model.sanitize_text(merged, model.MAX_DESCRIPTION)
             sess = self._store.set_summary(target, merged)
             await self._persist()

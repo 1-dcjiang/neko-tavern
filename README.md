@@ -42,6 +42,7 @@ neko-tavern/
 │   ├── test_store.py                # 仓库层 CRUD / 上限 / 解绑
 │   ├── test_importer.py             # ST 卡组导入（JSON / PNG）
 │   ├── test_theater_pack.py         # v2.2 剧本包契约与映射
+│   ├── test_theater_client.py       # 剧场 HTTP/CSRF 客户端重试与异常兜底
 │   └── test_smoke.py                # 插件层链路与面板动作
 ├── scripts/
 │   ├── check_consistency.py         # 清单 / 装饰器契约 / i18n 键一致性校验

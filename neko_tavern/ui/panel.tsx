@@ -199,13 +199,40 @@ export default function Panel(props: PluginSurfaceProps<State>) {
     setTagsText((active.tags ?? []).join(", "))
   }
 
-  // 会话档案表单：好感度 / 摘要按当前角色 id 分 key，切卡后各自回到该卡初始值，避免串卡
+  // 会话档案表单：useLocalState 的 useState 槽位不随 key 重置，单纯换 key 仍会残留旧卡草稿。
+  // 草稿连同绑定角色 id、后端快照时间一起存；切卡或后端被外部更新后，渲染值回落当前卡档案，
+  // 既避免把旧卡内容写进新卡，也避免剧场追加摘要后被旧草稿覆盖。
   const [noteText, setNoteText] = useLocalState("f_note", () => "")
   const [noteTag, setNoteTag] = useLocalState("f_notetag", () => "")
-  const affKey = active?.id ? `f_aff_${active.id}` : "f_aff"
-  const summaryKey = active?.id ? `f_summary_${active.id}` : "f_summary"
-  const [affection, setAffection] = useLocalState(affKey, () => Number(active?.session?.affection ?? 0))
-  const [summary, setSummary] = useLocalState(summaryKey, () => active?.session?.summary ?? "")
+  const [affDraft, setAffDraft] = useLocalState("f_aff_draft", () => ({
+    cardId: active?.id ?? "",
+    value: Number(active?.session?.affection ?? 0),
+    updatedAt: active?.session?.updated_at ?? 0,
+  }))
+  const [sumDraft, setSumDraft] = useLocalState("f_sum_draft", () => ({
+    cardId: active?.id ?? "",
+    value: active?.session?.summary ?? "",
+    updatedAt: active?.session?.updated_at ?? 0,
+  }))
+
+  const affStale = affDraft.cardId !== (active?.id ?? "")
+  const sumStale =
+    sumDraft.cardId !== (active?.id ?? "") ||
+    (active?.session?.updated_at ?? 0) !== sumDraft.updatedAt
+  const affection = affStale ? Number(active?.session?.affection ?? 0) : affDraft.value
+  const summary = sumStale ? (active?.session?.summary ?? "") : sumDraft.value
+  const setAffection = (v: number) =>
+    setAffDraft((prev: { cardId: string; value: number; updatedAt: number }) => ({
+      cardId: active?.id ?? "",
+      value: v,
+      updatedAt: prev.updatedAt,
+    }))
+  const setSummary = (v: string) =>
+    setSumDraft((prev: { cardId: string; value: string; updatedAt: number }) => ({
+      cardId: active?.id ?? "",
+      value: v,
+      updatedAt: prev.updatedAt,
+    }))
 
   // 话术表单
   const [snLabel, setSnLabel] = useLocalState("f_snlabel", () => "")
@@ -267,28 +294,6 @@ export default function Panel(props: PluginSurfaceProps<State>) {
       setTheaterStories(Array.isArray(stories) ? stories : [])
     } catch (err) {
       setTheaterMsg(err instanceof Error ? err.message : "读取剧场剧本失败")
-    }
-  }
-
-  const sendActiveCardToTheater = async (force: boolean = false) => {
-    setTheaterMsg("")
-    if (!sendToTheater) {
-      setTheaterMsg("操作未注册，请重载插件后重试")
-      return
-    }
-    try {
-      const res = await sendToTheater.call({ card_id: active?.id ?? "", force })
-      const reused = res?.value?.reused ?? res?.reused ?? false
-      setTheaterMsg(
-        force
-          ? "已按最新角色卡重新送入小剧场。"
-          : reused
-            ? "该角色已在小剧场中，已复用现有剧本；如需同步最新设定请点「重新送入」。"
-            : "已送入小剧场；到本体小剧场入口即可进入演绎。",
-      )
-      await loadTheaterStories()
-    } catch (err) {
-      setTheaterMsg(err instanceof Error ? err.message : "送入小剧场失败")
     }
   }
 
@@ -584,16 +589,20 @@ export default function Panel(props: PluginSurfaceProps<State>) {
                   action={sendToTheater ?? fallbackAction("send_to_theater")}
                   values={{ card_id: active?.id ?? "" }}
                   tone="primary"
+                  onResult={() => loadTheaterStories()}
                 >
                   送入小剧场
                 </ActionButton>
-                <button
-                  type="button"
-                  style={secondaryBtn}
-                  onClick={() => sendActiveCardToTheater(true)}
+                <ActionButton
+                  action={sendToTheater ?? fallbackAction("send_to_theater")}
+                  values={{ card_id: active?.id ?? "", force: true, confirmed: true }}
+                  confirm={cfgConfirm
+                    ? "重新送入会先删除该剧本及其全部会话、回执与归档，再按最新角色卡导入；游玩记录不可恢复。确定继续？"
+                    : undefined}
+                  onResult={() => loadTheaterStories()}
                 >
                   重新送入（同步最新设定）
-                </button>
+                </ActionButton>
               </Inline>
               <Divider />
               <Field label="演绎后关系摘要（存回私有档案，不进本体记忆）">

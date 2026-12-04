@@ -191,3 +191,28 @@ def test_repair_filters_non_dict_notes() -> None:
     # 过滤后删除正常备注不应因非 dict 元素崩溃
     store.delete_note("n1", "ok")
     assert store.get_card("n1")["session"]["notes"] == []
+
+
+def test_repair_filters_non_scalar_list_elements() -> None:
+    """旧存档 / 手改数据里 tags、greetings、worldbook 的脏元素在修复阶段被过滤。"""
+    raw = {
+        "cards": [
+            {
+                "id": "w1",
+                "name": "汐",
+                "tags": ["猫", 42, None, "夜"],
+                "greetings": ["开场一", 7, None],
+                "worldbook": [{"keys": ["月"], "content": "常驻"}, "junk", 33],
+            }
+        ],
+        "snippets": [],
+    }
+    store = TavernStore(raw)
+    card = store.get_card("w1")
+    assert card["tags"] == ["猫", "夜"]
+    assert card["greetings"] == ["开场一"]
+    assert [e["keys"] for e in card["worldbook"]] == [["月"]]
+    # 过滤后装配人设 / 搜索不应抛 AttributeError / TypeError
+    persona = model.assemble_persona(card, include_worldbook=True)
+    assert persona["name"] == "汐"
+    assert model.search_cards(store.list_cards(), "汐")[0]["id"] == "w1"

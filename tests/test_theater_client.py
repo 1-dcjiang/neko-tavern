@@ -1,0 +1,96 @@
+"""剧场 HTTP 客户端单测：CSRF 重试、reason 透出、URL 编码、断连兜底。
+
+用假 opener 替换 urllib opener，不触网；覆盖被 FakeTheater 替身跳过的 ``_request`` 路径。
+"""
+
+from __future__ import annotations
+
+import io
+import urllib.error
+import urllib.parse
+
+import pytest
+
+from neko_tavern import theater_client
+
+_TOKEN_BODY = b'{"autostart_csrf_token":"tok"}'
+
+
+class _Resp:
+    def __init__(self, body: bytes) -> None:
+        self._body = body
+
+    def read(self) -> bytes:
+        return self._body
+
+    def __enter__(self) -> _Resp:
+        return self
+
+    def __exit__(self, *_args: object) -> bool:
+        return False
+
+
+class _Opener:
+    """记录请求队列：元素为响应体 bytes 或待抛出的异常。"""
+
+    def __init__(self, replies: list[object]) -> None:
+        self.replies = list(replies)
+        self.requests: list[urllib.request.Request] = []
+
+    def open(self, req: urllib.request.Request, timeout: float | None = None):
+        self.requests.append(req)
+        reply = self.replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        return _Resp(reply)
+
+
+def _client(replies: list[object]) -> theater_client.TheaterClient:
+    client = theater_client.TheaterClient(base_url="http://127.0.0.1:48911")
+    client._opener = _Opener(replies)
+    return client
+
+
+def test_get_returns_parsed_json() -> None:
+    client = _client([b'{"ok": true, "stories": []}'])
+    assert client.list_stories() == {"ok": True, "stories": []}
+
+
+def test_post_retries_once_after_csrf_403() -> None:
+    # 首次写请求取 token → 403 → 清缓存重取 token → 重试成功，最多重试一次。
+    client = _client([_TOKEN_BODY, urllib.error.HTTPError("u", 403, "Forbidden", {}, None),
+                      _TOKEN_BODY, b'{"ok": true}'])
+    result = client.import_package({"meta": {"story_id": "tv_x"}})
+    assert result == {"ok": True}
+    # 两次 GET 取 token + 两次 POST（首次 403、重试成功）
+    assert len(client._opener.requests) == 4
+    assert client._token == "tok"
+
+
+def test_http_error_surfaces_backend_reason() -> None:
+    body = io.BytesIO(b'{"ok": false, "reason": "numeric_story_exists"}')
+    err = urllib.error.HTTPError("u", 409, "Conflict", {}, body)
+    client = _client([_TOKEN_BODY, err])
+    with pytest.raises(theater_client.TheaterClientError, match="numeric_story_exists"):
+        client.import_package({"meta": {"story_id": "tv_x"}})
+
+
+def test_story_id_is_url_encoded_in_path() -> None:
+    raw = "tv 汐/目录"
+    client = _client([_TOKEN_BODY, b'{"ok": true}'])
+    client.delete_package(raw)
+    encoded = urllib.parse.quote(raw, safe="")
+    assert encoded in client._opener.requests[-1].full_url
+
+
+def test_connection_reset_wraps_into_client_error() -> None:
+    client = _client([ConnectionResetError("connection reset")])
+    with pytest.raises(theater_client.TheaterClientError, match="连接中断"):
+        client.list_stories()
+
+
+def test_http_exception_wraps_into_client_error() -> None:
+    # http.client.HTTPException 子类（远端断开）也应兜底转成客户端错误。
+    client = _client([theater_client.http.client.RemoteDisconnected("remote closed")])
+    with pytest.raises(theater_client.TheaterClientError):
+        client.list_stories()
