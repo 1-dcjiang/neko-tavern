@@ -2,6 +2,12 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 风格，版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [0.2.8] - 2026-12-05
+
+### Fixed
+
+- **面板直达动作在插件刚加载时偶发「操作未注册」**：宿主在插件加载完的几百毫秒内可能还没把 entry 注册表发布出去，面板手里已有的 action 一旦调用就会被后端以 404「is not a plugin entry」拒绝。该失败是瞬时的（entry 随后即注册上），现对这类未就绪错误按 300 / 800 / 1600ms 退避重试最多三次；兜底报错文案改为「插件还在加载，请稍等片刻再点一次」，不再提示重载插件。
+
 ## [0.2.7] - 2026-12-04
 
 ### Fixed
