@@ -137,11 +137,42 @@ const tabBtnActive = {
   fontWeight: 600,
 }
 
+// 宿主在插件刚加载完的几百毫秒里可能还没把 entry 注册表发布出去，此时面板手里
+// 已有的 action 一旦调用就会被后端以 404「is not a plugin entry」拒绝。这类失败是
+// 瞬时的（entry 随后就会注册上），直接退避重试即可，不该让用户看到控件错误。
+const ACTION_RETRY_DELAYS = [300, 800, 1600]
+
+function isActionNotReady(err: unknown): boolean {
+  const msg = String((err as Error)?.message ?? err ?? "")
+  return /not a plugin entry|PLUGIN_UI_ACTION_NOT_FOUND|ACTION_NOT_FOUND|尚未就绪|未注册/i.test(msg)
+}
+
+function retryAction(action: HostedAction): HostedAction {
+  const flag = "__nekoRetryWrapped"
+  if ((action as unknown as Record<string, unknown>)[flag]) return action
+  const rawCall = action.call
+  if (typeof rawCall !== "function") return action
+  const wrapped = (async (...args: unknown[]) => {
+    let lastError: unknown
+    for (let attempt = 0; attempt <= ACTION_RETRY_DELAYS.length; attempt += 1) {
+      try {
+        return await rawCall.apply(action, args)
+      } catch (err) {
+        lastError = err
+        if (!isActionNotReady(err) || attempt === ACTION_RETRY_DELAYS.length) throw err
+        await new Promise((resolve) => setTimeout(resolve, ACTION_RETRY_DELAYS[attempt]))
+      }
+    }
+    throw lastError
+  }) as HostedAction["call"]
+  return { ...action, call: wrapped, [flag]: true } as HostedAction
+}
+
 function fallbackAction(id: string): HostedAction {
   return {
     id,
     call: async () => {
-      throw new Error("操作未注册，请重载插件后重试")
+      throw new Error("插件还在加载，请稍等片刻再点一次")
     },
   } as HostedAction
 }
@@ -155,8 +186,10 @@ export default function Panel(props: PluginSurfaceProps<State>) {
   }
   const effectiveActions = cachedActions.length > 0 ? cachedActions : actions
 
-  const findAction = (id: string): HostedAction | undefined =>
-    effectiveActions.find((a: HostedAction) => a.id === id)
+  const findAction = (id: string): HostedAction | undefined => {
+    const found = effectiveActions.find((a: HostedAction) => a.id === id)
+    return found ? retryAction(found) : undefined
+  }
 
   const [tab, setTab] = useLocalState("tab", () => "cards")
 
