@@ -14,7 +14,10 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import json
 import os
+import re
+from pathlib import Path
 from typing import Any
 
 from plugin.sdk.plugin import (
@@ -72,6 +75,17 @@ def _story_rows(payload: Any) -> list[dict[str, Any]]:
         return []
     rows = payload.get("stories")
     return [row for row in (rows if isinstance(rows, list) else []) if isinstance(row, dict)]
+
+
+def _safe_export_filename(name: str, card_id: str) -> str:
+    """把角色卡名清洗成跨平台合法文件名；非法字符替换为下划线，空名回落到 character-<id>。
+
+    末尾保留卡片 id 前 6 位，避免不同卡片同名时互相覆盖导出文件。
+    """
+    cleaned = re.sub(r'[\\/:*?"<>|\r\n\t]+', "_", str(name or "").strip())
+    cleaned = cleaned.strip(" .")[:80]
+    suffix = str(card_id or "")[:6] or "card"
+    return f"{cleaned or 'character'}-{suffix}.json"
 
 
 @neko_plugin
@@ -234,6 +248,10 @@ class NekoTavernPlugin(NekoPluginBase):
                 "请排查插件日志后重载插件"
             )
         return None
+
+    def _export_dir(self) -> Path:
+        """导出 JSON 落盘目录（插件私有数据目录下的 ``exports/``）。测试可覆写以隔离磁盘。"""
+        return self.data_path("exports")
 
     @staticmethod
     def _require_id(value: Any, label: str) -> str | None:
@@ -1232,7 +1250,7 @@ class NekoTavernPlugin(NekoPluginBase):
         name=tr("entry.export_card.name", default="导出角色卡为 ST V2 JSON"),
         description=tr(
             "entry.export_card.description",
-            default="仅供面板调用：把指定角色卡序列化为 SillyTavern chara_card_v2 JSON 返回，供前端下载。",
+            default="仅供面板调用：把指定角色卡序列化为 SillyTavern chara_card_v2 JSON，落盘到插件导出目录并回传目录路径，供面板打开定位。",
         ),
         kind="action",
         input_schema={
@@ -1255,7 +1273,21 @@ class NekoTavernPlugin(NekoPluginBase):
         except StoreError as exc:
             return Err(SdkError(str(exc)))
         v2 = card_exporter.export_card_to_st_v2(card)
-        return Ok({"brief": model.brief_card(card), "card_json": v2})
+        file_name = _safe_export_filename(str(card.get("name") or ""), card_id)
+        try:
+            export_dir = self._export_dir()
+            export_dir.mkdir(parents=True, exist_ok=True)
+            file_path = export_dir / file_name
+            file_path.write_text(json.dumps(v2, ensure_ascii=False, indent=2), encoding="utf-8")
+        except OSError as exc:
+            return Err(SdkError(f"写入导出文件失败：{type(exc).__name__}: {exc}"))
+        return Ok({
+            "brief": model.brief_card(card),
+            "card_json": v2,
+            "file_name": file_name,
+            "file_path": str(file_path),
+            "dir_path": str(export_dir),
+        })
 
     @ui.action(
         id="remember_theater_summary",

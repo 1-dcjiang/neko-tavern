@@ -47,7 +47,7 @@
   "entry.import_theater_story.name": "Import theater script as card",
   "entry.import_theater_story.description": "Panel only: reverse-import an existing native theater script into a plugin card. Idempotent by story_id; repeated import overwrites the mapped fields of the existing card and never duplicates it.",
   "entry.export_card.name": "Export card as ST V2 JSON",
-  "entry.export_card.description": "Panel only: serialize the given card into a SillyTavern chara_card_v2 JSON for the frontend to download; session archive and private host notes are not included.",
+  "entry.export_card.description": "Panel only: serialize the given card into a SillyTavern chara_card_v2 JSON, write it under the plugin export directory and return that directory path; session archive and private host notes are not included.",
 
   "entry.save_card.name": "Save card (panel)",
   "entry.save_card.description": "Panel only: save the card form. A card carrying card_id updates that card; otherwise a new card is created and activated.",

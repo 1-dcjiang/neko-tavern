@@ -47,7 +47,7 @@
   "entry.import_theater_story.name": "导入剧场剧本为角色卡",
   "entry.import_theater_story.description": "仅供面板调用：把原生小剧场里的既有剧本反向导入为插件角色卡；按 story_id 幂等，重复导入覆盖更新已有卡，不产生重复卡。",
   "entry.export_card.name": "导出角色卡为 ST V2 JSON",
-  "entry.export_card.description": "仅供面板调用：把指定角色卡序列化为 SillyTavern chara_card_v2 JSON 返回，供前端下载；不含会话档案与宿主私有备注。",
+  "entry.export_card.description": "仅供面板调用：把指定角色卡序列化为 SillyTavern chara_card_v2 JSON，落盘到插件导出目录并回传目录路径；不含会话档案与宿主私有备注。",
 
   "entry.save_card.name": "保存角色卡（面板）",
   "entry.save_card.description": "仅供面板调用：保存角色卡表单。card 带 card_id 时更新该卡，否则新建并自动设为当前角色。",

@@ -280,6 +280,8 @@ export default function Panel(props: PluginSurfaceProps<State>) {
   const [theaterStories, setTheaterStories] = useLocalState("th_stories", () => [] as TheaterStory[])
   const [theaterMsg, setTheaterMsg] = useLocalState("th_msg", () => "")
   const [cardMsg, setCardMsg] = useLocalState("card_msg", () => "")
+  const [exportedDir, setExportedDir] = useLocalState("exp_dir", () => "")
+  const [exportedFile, setExportedFile] = useLocalState("exp_file", () => "")
   const [theaterSummaryDraft, setTheaterSummaryDraft] = useLocalState("th_summary", () => ({ cardId: activeKey, value: "" }))
   const theaterSummary = theaterSummaryDraft.cardId === activeKey ? theaterSummaryDraft.value : ""
   const [theaterPickedId, setTheaterPickedId] = useLocalState("th_picked", () => active?.id ?? "")
@@ -389,7 +391,7 @@ export default function Panel(props: PluginSurfaceProps<State>) {
     }
   }
 
-  const exportCardToJson = async (cardId: string, cardName: string) => {
+  const exportCardToJson = async (cardId: string) => {
     setCardMsg("")
     if (!exportCardAct) {
       setCardMsg("操作未注册，请重载插件后重试")
@@ -397,17 +399,12 @@ export default function Panel(props: PluginSurfaceProps<State>) {
     }
     try {
       const res = await props.api.call("export_card", { card_id: cardId })
-      const cardJson = res?.result?.card_json ?? res?.card_json
-      if (!cardJson || typeof cardJson !== "object") throw new Error("未返回角色卡数据")
-      const blob = new Blob([JSON.stringify(cardJson, null, 2)], { type: "application/json" })
-      const url = URL.createObjectURL(blob)
-      const link = document.createElement("a")
-      link.href = url
-      link.download = `${cardName || "character"}.json`
-      document.body.appendChild(link)
-      link.click()
-      link.remove()
-      URL.revokeObjectURL(url)
+      const dirPath = res?.result?.dir_path ?? res?.dir_path ?? ""
+      const fileName = res?.result?.file_name ?? res?.file_name ?? ""
+      if (!dirPath) throw new Error("未返回导出目录路径")
+      setExportedDir(dirPath)
+      setExportedFile(fileName)
+      setCardMsg(`已保存角色卡 JSON${fileName ? `：${fileName}` : ""}，点下方入口可直接打开所在文件夹。`)
     } catch (err) {
       setCardMsg(err instanceof Error ? err.message : "导出角色卡失败")
     }
@@ -435,6 +432,12 @@ export default function Panel(props: PluginSurfaceProps<State>) {
           <Card title="角色卡列表">
             <Stack>
               {cardMsg && <Alert tone="info">{cardMsg}</Alert>}
+              {exportedDir && (
+                <Inline gap={8} wrap>
+                  <FileDownload path={exportedDir} label="打开导出文件夹" tone="primary" />
+                  {exportedFile && <Text color="muted">{exportedFile}</Text>}
+                </Inline>
+              )}
               {(state.cards ?? []).length === 0 && (
                 <EmptyState icon="folder" title="还没有角色卡" description="先在右侧新建一张，或导入酒馆角色卡。" />
               )}
@@ -470,7 +473,7 @@ export default function Panel(props: PluginSurfaceProps<State>) {
                       <button
                         type="button"
                         style={secondaryBtn}
-                        onClick={() => exportCardToJson(c.id, c.name)}
+                        onClick={() => exportCardToJson(c.id)}
                       >
                         导出 JSON
                       </button>

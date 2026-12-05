@@ -112,7 +112,7 @@ ST 卡 → v2.2 包映射：
 - `theater_stories`：合并 installed + memory 剧本摘要，反向读取既有剧本与角色身份（只读）。
 - `remember_theater_summary`：把演绎后的公开关系摘要存回插件私有档案，不进本体日常记忆。
 - `import_theater_story`：按 `story_id` 定位既有剧本 → `summarize_story` → `story_to_card_fields` 映射；`theater_links` 反查命中则覆盖更新映射字段，未命中建新卡并写映射；幂等，重复导入不产生重复卡。
-- `export_card`：按 `card_id` 取卡 → `card_exporter.export_card_to_st_v2` 序列化为 `chara_card_v2` JSON 返回前端下载；不含会话档案与私有备注。
+- `export_card`：按 `card_id` 取卡 → `card_exporter.export_card_to_st_v2` 序列化为 `chara_card_v2` JSON，落盘到插件数据目录 `exports/` 并回传目录路径（`dir_path` / `file_name` / `file_path`）供面板经 open-path 桥接打开定位；不含会话档案与私有备注。
 
 ## 文本与标签约定
 

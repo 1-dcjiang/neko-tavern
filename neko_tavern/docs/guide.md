@@ -81,7 +81,7 @@
 | `activate_card` | 设为当前角色 |
 | `import_st_card` | 导入 ST V1/V2/V3 卡（JSON 文本或文件绝对路径；不自动激活） |
 | `export_cards` | 导出全部卡片、档案与话术为 JSON |
-| `export_card` | 导出指定卡为 SillyTavern `chara_card_v2` JSON（面板下载；不含档案与私有备注） |
+| `export_card` | 导出指定卡为 SillyTavern `chara_card_v2` JSON，落盘插件导出目录并回传目录供面板打开（不含档案与私有备注） |
 | `add_session_note` | 写一条档案备注（标签 / 置顶） |
 | `delete_session_note` | 删除一条备注（需确认） |
 | `set_affection` | 更新好感度 |

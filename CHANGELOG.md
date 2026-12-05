@@ -2,6 +2,12 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 风格，版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [0.2.12] - 2026-12-05
+
+### Fixed
+
+- **导出的角色卡 JSON 找不到位置**：原先单卡导出走浏览器 Blob 下载，文件落进宿主 webview 的下载目录，面板内没有任何定位入口。现改为后端把 `chara_card_v2` JSON 落盘到插件私有数据目录的 `exports/` 子目录，并回传目录路径；面板在导出成功后提供「打开导出文件夹」按钮，经宿主 open-path 桥接直接在系统文件管理器中打开所在目录，同时显示导出文件名。
+
 ## [0.2.11] - 2026-12-05
 
 ### Added

@@ -1093,8 +1093,9 @@ def test_import_theater_story_missing_row_errors() -> None:
     assert res.ok is False
 
 
-def test_export_card_returns_st_v2_json() -> None:
+def test_export_card_returns_st_v2_json(tmp_path: Path) -> None:
     plugin = _make_plugin()
+    plugin._export_dir = lambda: tmp_path  # type: ignore[method-assign]
     _run(plugin.on_startup())
     created = _run(plugin.create_card(name="露娜", description="月之少女", personality="温柔", tags=["猫"]))
     card_id = created.value["card"]["id"]
@@ -1110,3 +1111,28 @@ def test_export_card_returns_st_v2_json() -> None:
     assert data["personality"] == "温柔"
     assert data["tags"] == ["猫"]
     assert "entries" in data["character_book"]
+
+    # 落盘到插件导出目录，回传目录/文件名供面板打开定位。
+    file_name = res.value["file_name"]
+    dir_path = Path(res.value["dir_path"])
+    file_path = Path(res.value["file_path"])
+    assert dir_path == tmp_path
+    assert file_path == tmp_path / file_name
+    assert file_path.is_file()
+    on_disk = json.loads(file_path.read_text(encoding="utf-8"))
+    assert on_disk == v2
+
+
+def test_export_card_filename_sanitized_for_illegal_chars(tmp_path: Path) -> None:
+    plugin = _make_plugin()
+    plugin._export_dir = lambda: tmp_path  # type: ignore[method-assign]
+    _run(plugin.on_startup())
+    created = _run(plugin.create_card(name='a/b\\c:d*e?f"g|h', description="x"))
+    card_id = created.value["card"]["id"]
+    res = _run(plugin.export_card(card_id=card_id))
+    assert res.ok is True
+    file_name = res.value["file_name"]
+    assert "/" not in file_name and "\\" not in file_name
+    assert ":" not in file_name and "*" not in file_name
+    assert "?" not in file_name and '"' not in file_name and "|" not in file_name
+    assert file_name.endswith(".json")
