@@ -341,7 +341,9 @@ export default function Panel(props: PluginSurfaceProps<State>) {
     }
     try {
       const res = await props.api.call("theater_stories", {})
-      const stories = res?.value?.stories ?? res?.stories ?? []
+      // 宿主桥接回包形状：{ plugin_id, action_id, result: { stories, character_id } }；
+      // 兼容旧扁平 / Ok.value 未拆包两种历史形状，逐级回退。
+      const stories = res?.result?.stories ?? res?.stories ?? res?.value?.stories ?? []
       setTheaterStories(Array.isArray(stories) ? stories : [])
     } catch (err) {
       setTheaterMsg(err instanceof Error ? err.message : "读取剧场剧本失败")
