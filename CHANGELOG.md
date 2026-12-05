@@ -2,6 +2,12 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 风格，版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [0.2.10] - 2026-12-05
+
+### Fixed
+
+- **「读取剧场剧本」后端返回了剧本但面板仍显示「暂无剧本」**：宿主动作桥接回包形状为 `{ plugin_id, action_id, result: { stories, character_id } }`，剧本列表挂在 `result.stories` 一层；面板之前只读取 `res.value.stories` / `res.stories`，漏了 `result` 层，恒落到空数组。现按 `result.stories → stories → value.stories` 逐级回退取值，既有剧本（含角色身份、玩家身份、是否仅记忆摘要）可正常列出。
+
 ## [0.2.9] - 2026-12-05
 
 ### Fixed
