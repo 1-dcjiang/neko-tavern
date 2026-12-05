@@ -279,6 +279,7 @@ export default function Panel(props: PluginSurfaceProps<State>) {
   const [cfgExample, setCfgExample] = useLocalState("c_example", () => state.config?.include_example_in_persona ?? false)
   const [theaterStories, setTheaterStories] = useLocalState("th_stories", () => [] as TheaterStory[])
   const [theaterMsg, setTheaterMsg] = useLocalState("th_msg", () => "")
+  const [cardMsg, setCardMsg] = useLocalState("card_msg", () => "")
   const [theaterSummaryDraft, setTheaterSummaryDraft] = useLocalState("th_summary", () => ({ cardId: activeKey, value: "" }))
   const theaterSummary = theaterSummaryDraft.cardId === activeKey ? theaterSummaryDraft.value : ""
   const [theaterPickedId, setTheaterPickedId] = useLocalState("th_picked", () => active?.id ?? "")
@@ -304,6 +305,8 @@ export default function Panel(props: PluginSurfaceProps<State>) {
   const sendToTheater = findAction("send_to_theater")
   const theaterStoriesAct = findAction("theater_stories")
   const rememberSummaryAct = findAction("remember_theater_summary")
+  const importTheaterStoryAct = findAction("import_theater_story")
+  const exportCardAct = findAction("export_card")
   const saveSettings = findAction("save_settings")
 
   const cardPayload = {
@@ -370,6 +373,46 @@ export default function Panel(props: PluginSurfaceProps<State>) {
     }
   }
 
+  const importStoryToCard = async (story: TheaterStory) => {
+    setTheaterMsg("")
+    if (!importTheaterStoryAct) {
+      setTheaterMsg("操作未注册，请重载插件后重试")
+      return
+    }
+    try {
+      const res = await props.api.call("import_theater_story", { story_id: story.story_id })
+      const reused = res?.result?.reused ?? res?.reused
+      setTheaterMsg(reused ? "已更新已有角色卡。" : "已导入为新角色卡。")
+      await props.api.refresh()
+    } catch (err) {
+      setTheaterMsg(err instanceof Error ? err.message : "导入剧场剧本失败")
+    }
+  }
+
+  const exportCardToJson = async (cardId: string, cardName: string) => {
+    setCardMsg("")
+    if (!exportCardAct) {
+      setCardMsg("操作未注册，请重载插件后重试")
+      return
+    }
+    try {
+      const res = await props.api.call("export_card", { card_id: cardId })
+      const cardJson = res?.result?.card_json ?? res?.card_json
+      if (!cardJson || typeof cardJson !== "object") throw new Error("未返回角色卡数据")
+      const blob = new Blob([JSON.stringify(cardJson, null, 2)], { type: "application/json" })
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement("a")
+      link.href = url
+      link.download = `${cardName || "character"}.json`
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+      URL.revokeObjectURL(url)
+    } catch (err) {
+      setCardMsg(err instanceof Error ? err.message : "导出角色卡失败")
+    }
+  }
+
   return (
     <Page title="酒馆伙伴" subtitle="角色卡 · 会话档案 · 快捷话术">
       <Section>
@@ -391,6 +434,7 @@ export default function Panel(props: PluginSurfaceProps<State>) {
         <Grid>
           <Card title="角色卡列表">
             <Stack>
+              {cardMsg && <Alert tone="info">{cardMsg}</Alert>}
               {(state.cards ?? []).length === 0 && (
                 <EmptyState icon="folder" title="还没有角色卡" description="先在右侧新建一张，或导入酒馆角色卡。" />
               )}
@@ -423,6 +467,13 @@ export default function Panel(props: PluginSurfaceProps<State>) {
                       >
                         删除
                       </ActionButton>
+                      <button
+                        type="button"
+                        style={secondaryBtn}
+                        onClick={() => exportCardToJson(c.id, c.name)}
+                      >
+                        导出 JSON
+                      </button>
                     </Inline>
                   </Stack>
                 </Field>
@@ -713,6 +764,13 @@ export default function Panel(props: PluginSurfaceProps<State>) {
                     <Text color="muted">角色：{story.catgirl_identity || "—"}</Text>
                     <Text color="muted">玩家：{story.player_identity || "—"}</Text>
                     {story.memory_only && <Text color="muted">仅记忆摘要（剧本包未安装）</Text>}
+                    <button
+                      type="button"
+                      style={secondaryBtn}
+                      onClick={() => importStoryToCard(story)}
+                    >
+                      导入到插件卡
+                    </button>
                   </Stack>
                 </Field>
               ))}

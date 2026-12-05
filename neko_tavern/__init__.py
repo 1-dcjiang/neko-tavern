@@ -30,7 +30,7 @@ from plugin.sdk.plugin import (
     ui,
 )
 
-from . import card_importer, theater_client, theater_pack
+from . import card_exporter, card_importer, theater_client, theater_pack
 from . import tavern_model as model
 from .tavern_store import StoreError, TavernStore
 
@@ -1146,6 +1146,116 @@ class NekoTavernPlugin(NekoPluginBase):
             "stories": list(by_id.values()),
             "character_id": str(char_a or char_b or ""),
         })
+
+    @ui.action(
+        id="import_theater_story",
+        label=tr("ui.import_theater_story.label", default="导入剧场剧本到角色卡"),
+        refresh_context=True,
+    )
+    @plugin_entry(
+        id="import_theater_story",
+        name=tr("entry.import_theater_story.name", default="导入剧场剧本为角色卡"),
+        description=tr(
+            "entry.import_theater_story.description",
+            default=(
+                "仅供面板调用：把原生小剧场里的既有剧本反向导入为插件角色卡；"
+                "按 story_id 幂等，重复导入覆盖更新已有卡，不产生重复卡。"
+            ),
+        ),
+        kind="action",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "story_id": {"type": "string", "description": "剧场剧本 story_id"},
+            },
+            "required": ["story_id"],
+        },
+    )
+    async def import_theater_story(self, story_id: str = "", **_):
+        blocked = self._check_writable()
+        if blocked:
+            return Err(SdkError(blocked))
+        invalid = self._require_id(story_id, "story_id")
+        if invalid:
+            return Err(SdkError(invalid))
+        try:
+            installed = await asyncio.to_thread(self._theater.list_stories)
+            memory = await asyncio.to_thread(self._theater.list_memory_stories)
+        except theater_client.TheaterClientError as exc:
+            return Err(SdkError(str(exc)))
+
+        target_row: dict[str, Any] | None = None
+        for row in _story_rows(installed) + _story_rows(memory):
+            if str(row.get("story_id") or "") == story_id:
+                target_row = row
+                break
+        if target_row is None:
+            return Err(SdkError("剧场剧本不存在或已被删除：" + story_id))
+
+        summary = theater_pack.summarize_story(target_row)
+        fields = theater_pack.story_to_card_fields(summary)
+        if not str(fields.get("name") or "").strip():
+            return Err(SdkError("该剧本缺少标题，无法生成角色卡"))
+
+        # 幂等：按 story_id 复用已有卡，重复导入覆盖映射字段。
+        existing: dict[str, Any] | None = None
+        for card_id, link in self._store.theater_links().items():
+            if link.get("story_id") == story_id:
+                try:
+                    existing = self._store.get_card(card_id)
+                except StoreError:
+                    existing = None
+                break
+
+        reused = existing is not None
+        try:
+            if reused:
+                # 覆盖更新只刷新身份文本与创作者；保留已有标签，避免把用户手动加的标签重置为来源标记。
+                update_fields = {k: v for k, v in fields.items() if k != "tags"}
+                card = self._store.update_card(existing["id"], update_fields)
+            else:
+                card = model.make_card(fields, source="theater_import")
+                card = self._store.add_card(card, self._settings["max_cards"])
+                self._store.upsert_theater_link(card["id"], story_id, summary.get("title") or "")
+            await self._persist()
+        except StoreError as exc:
+            return Err(SdkError(str(exc)))
+        return Ok({"card_id": card["id"], "brief": model.brief_card(card), "reused": reused})
+
+    @ui.action(
+        id="export_card",
+        label=tr("ui.export_card.label", default="导出角色卡 JSON"),
+        refresh_context=False,
+    )
+    @plugin_entry(
+        id="export_card",
+        name=tr("entry.export_card.name", default="导出角色卡为 ST V2 JSON"),
+        description=tr(
+            "entry.export_card.description",
+            default="仅供面板调用：把指定角色卡序列化为 SillyTavern chara_card_v2 JSON 返回，供前端下载。",
+        ),
+        kind="action",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "card_id": {"type": "string", "description": "目标角色卡 id"},
+            },
+            "required": ["card_id"],
+        },
+    )
+    async def export_card(self, card_id: str = "", **_):
+        blocked = self._check_enabled()
+        if blocked:
+            return Err(SdkError(blocked))
+        invalid = self._require_id(card_id, "card_id")
+        if invalid:
+            return Err(SdkError(invalid))
+        try:
+            card = self._store.get_card(card_id)
+        except StoreError as exc:
+            return Err(SdkError(str(exc)))
+        v2 = card_exporter.export_card_to_st_v2(card)
+        return Ok({"brief": model.brief_card(card), "card_json": v2})
 
     @ui.action(
         id="remember_theater_summary",

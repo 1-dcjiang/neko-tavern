@@ -214,6 +214,29 @@ def test_background_budget_not_monopolized_by_long_scenario() -> None:
     assert len(background.encode("utf-8")) <= pack._FIELD_MAX_BYTES
 
 
+def test_story_to_card_fields_mapping() -> None:
+    summary = {
+        "story_id": "tv_x",
+        "title": "星野汐",
+        "author": "1-dcjiang",
+        "background": "暴雨夜旧书店。",
+        "catgirl_identity": "YUI小猫娘，外冷内热。",
+        "player_identity": "你，迷路的客人。",
+    }
+    fields = pack.story_to_card_fields(summary)
+    assert fields["name"] == "星野汐"
+    assert fields["description"] == "暴雨夜旧书店。"
+    assert fields["personality"] == "YUI小猫娘，外冷内热。"
+    assert fields["scenario"] == "你，迷路的客人。"
+    assert fields["creator"] == "1-dcjiang"
+    assert fields["tags"] == ["剧场导入"]
+
+
+def test_story_to_card_fields_non_dict_empty() -> None:
+    assert pack.story_to_card_fields(None) == {}
+    assert pack.story_to_card_fields("not-a-dict") == {}
+
+
 def test_background_short_blocks_donate_leftover_budget() -> None:
     """短块用不完的份额流向后续块：最后一块能用到剩余预算，而不是被均分上限卡死。"""
     card = model.make_card({

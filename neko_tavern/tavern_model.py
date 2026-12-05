@@ -252,7 +252,7 @@ def make_card(fields: dict[str, Any], source: str = "local", affection: int = 0)
         "character_version": sanitize_text(
             f.get("character_version", ""), MAX_LABEL, keep_newlines=False
         ),
-        "source": source if source in ("local", "st_import") else "local",
+        "source": source if source in ("local", "st_import", "theater_import") else "local",
         "session": _empty_session(affection),
         "created_at": now_ts(),
         "updated_at": now_ts(),
@@ -272,6 +272,7 @@ def update_card_fields(card: dict[str, Any], fields: dict[str, Any]) -> list[str
         "mes_example": (MAX_MES_EXAMPLE, True),
         "system_prompt": (MAX_SYSTEM_PROMPT, True),
         "post_history_instructions": (MAX_POST_HISTORY, True),
+        "creator": (MAX_LABEL, False),
     }
     # 先在本地汇总新值，全部归一成功后再一次性写回卡片；
     # 避免中途抛异常时文本字段已落内存、留下半截修改。

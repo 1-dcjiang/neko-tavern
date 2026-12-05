@@ -135,6 +135,7 @@ def test_plugin_exposes_all_entries() -> None:
         "add_session_note", "list_session_notes", "delete_session_note",
         "set_affection", "set_session_summary", "list_snippets", "create_snippet", "delete_snippet",
         "dashboard_context", "save_card", "import_card", "save_settings", "set_summary_ui",
+        "import_theater_story", "export_card",
     ):
         assert hasattr(NekoTavernPlugin, name), name
 
@@ -542,6 +543,9 @@ class FakeTheater:
         if self._list_payload is not None:
             return self._list_payload
         return {"ok": True, "stories": list(self._stories)}
+
+    def list_memory_stories(self):
+        return {"ok": True, "stories": []}
 
     def import_package(self, package):
         self.import_calls += 1
@@ -1036,3 +1040,73 @@ def test_import_card_parses_off_the_event_loop() -> None:
     finally:
         card_importer.parse_st_card = original  # type: ignore[assignment]
     assert seen == [False]
+
+
+_THEATER_ROW = {
+    "story_id": "tv_f64ea1b30d56455f",
+    "title": "星野汐",
+    "author": "1-dcjiang",
+    "intro": {
+        "background": "暴雨夜旧书店。",
+        "catgirl_identity": "YUI小猫娘，外冷内热。",
+        "player_identity": "你，迷路的客人。",
+    },
+}
+
+
+def test_import_theater_story_creates_and_updates_idempotently() -> None:
+    plugin = _make_plugin()
+    _run(plugin.on_startup())
+    plugin._theater = FakeTheater(stories=[_THEATER_ROW])
+
+    res = _run(plugin.import_theater_story(story_id="tv_f64ea1b30d56455f"))
+    assert res.ok is True
+    assert res.value["reused"] is False
+    cards = plugin._store.list_cards()
+    assert len(cards) == 1
+    card = cards[0]
+    assert card["name"] == "星野汐"
+    assert card["description"] == "暴雨夜旧书店。"
+    assert card["personality"] == "YUI小猫娘，外冷内热。"
+    assert card["scenario"] == "你，迷路的客人。"
+    assert card["creator"] == "1-dcjiang"
+    assert card["source"] == "theater_import"
+    link = plugin._store.theater_link(card["id"])
+    assert link["story_id"] == "tv_f64ea1b30d56455f"
+
+    # 重复导入：覆盖更新已有卡，不产生重复卡；已有手动标签保留，不被来源标签重置。
+    existing = plugin._store.get_card(card["id"])
+    existing["tags"] = ["猫", "剧场导入"]
+
+    res2 = _run(plugin.import_theater_story(story_id="tv_f64ea1b30d56455f"))
+    assert res2.ok is True
+    assert res2.value["reused"] is True
+    assert len(plugin._store.list_cards()) == 1
+    assert plugin._store.get_card(card["id"])["tags"] == ["猫", "剧场导入"]
+
+
+def test_import_theater_story_missing_row_errors() -> None:
+    plugin = _make_plugin()
+    _run(plugin.on_startup())
+    plugin._theater = FakeTheater(stories=[])
+    res = _run(plugin.import_theater_story(story_id="tv_ghost"))
+    assert res.ok is False
+
+
+def test_export_card_returns_st_v2_json() -> None:
+    plugin = _make_plugin()
+    _run(plugin.on_startup())
+    created = _run(plugin.create_card(name="露娜", description="月之少女", personality="温柔", tags=["猫"]))
+    card_id = created.value["card"]["id"]
+
+    res = _run(plugin.export_card(card_id=card_id))
+    assert res.ok is True
+    v2 = res.value["card_json"]
+    assert v2["spec"] == "chara_card_v2"
+    assert v2["spec_version"] == "2.0"
+    data = v2["data"]
+    assert data["name"] == "露娜"
+    assert data["description"] == "月之少女"
+    assert data["personality"] == "温柔"
+    assert data["tags"] == ["猫"]
+    assert "entries" in data["character_book"]

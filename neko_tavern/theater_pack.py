@@ -310,3 +310,22 @@ def summarize_story(story: dict[str, Any]) -> dict[str, Any]:
         "catgirl_identity": display.get("catgirl_identity") or intro.get("catgirl_identity") or "",
         "player_identity": display.get("player_identity") or intro.get("player_identity") or "",
     }
+
+
+def story_to_card_fields(summary: dict[str, Any]) -> dict[str, Any]:
+    """剧场剧本摘要 → 内部卡字段（反向导入到插件角色卡用）。
+
+    映射约定：``title``→name、``background``→description、
+    ``catgirl_identity``→personality、``player_identity``→scenario、``author``→creator；
+    开场白 / 示例对话剧场侧没有对应内容，留空由面板补填。
+    """
+    if not isinstance(summary, dict):
+        return {}
+    return {
+        "name": str(summary.get("title") or ""),
+        "description": str(summary.get("background") or ""),
+        "personality": str(summary.get("catgirl_identity") or ""),
+        "scenario": str(summary.get("player_identity") or ""),
+        "creator": str(summary.get("author") or ""),
+        "tags": ["剧场导入"],
+    }

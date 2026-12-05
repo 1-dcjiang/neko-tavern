@@ -13,7 +13,8 @@
 | 领域模型 | `tavern_model.py` | 字段定界、标签白名单、构造 / 更新卡片、人设装配、搜索 | 否，可单测 |
 | 仓库层 | `tavern_store.py` | 在普通 dict 上做 CRUD、上限钳制、解绑；业务错误抛 `StoreError` | 否 |
 | 导入器 | `card_importer.py` | ST V1/V2/V3 JSON 与 PNG tEXt 解析、字段映射、不兼容字段记录 | 否 |
-| 剧场转换层 | `theater_pack.py` | ST 卡 → Numeric v2.2 剧本包纯逻辑装配；剧场剧本摘要抽取（反向读取） | 否，可单测 |
+| 导出器 | `card_exporter.py` | 内部卡 → SillyTavern `chara_card_v2` JSON 序列化；世界书列表转 V2 `character_book.entries`；未知内部字段不进入导出体 | 否，可单测 |
+| 剧场转换层 | `theater_pack.py` | ST 卡 → Numeric v2.2 剧本包纯逻辑装配；剧场剧本摘要抽取（反向读取）；剧场剧本 → 内部卡字段映射（反导入） | 否，可单测 |
 | 剧场客户端 | `theater_client.py` | 对宿主 `theater-numeric` 既有 HTTP 接口的薄封装；urllib 同步实现，CSRF token 缓存 | 否 |
 | 插件入口 | `__init__.py` | 生命周期、配置加载 / 持久化、`@plugin_entry`、`@llm_tool`、`@ui.context` / `@ui.action`；把仓库结果翻译成 `Ok/Err` | 是 |
 
@@ -110,6 +111,8 @@ ST 卡 → v2.2 包映射：
 - `send_to_theater`：按 `card_id` 取卡（留空取当前激活角色）→ 转包 → import → upsert 映射 → 持久化；面板小剧场页提供角色卡下拉选择目标。
 - `theater_stories`：合并 installed + memory 剧本摘要，反向读取既有剧本与角色身份（只读）。
 - `remember_theater_summary`：把演绎后的公开关系摘要存回插件私有档案，不进本体日常记忆。
+- `import_theater_story`：按 `story_id` 定位既有剧本 → `summarize_story` → `story_to_card_fields` 映射；`theater_links` 反查命中则覆盖更新映射字段，未命中建新卡并写映射；幂等，重复导入不产生重复卡。
+- `export_card`：按 `card_id` 取卡 → `card_exporter.export_card_to_st_v2` 序列化为 `chara_card_v2` JSON 返回前端下载；不含会话档案与私有备注。
 
 ## 文本与标签约定
 
@@ -147,7 +150,7 @@ ST 卡 → v2.2 包映射：
 - **仅 `@plugin_entry` 的入口**（面板 / 插件间调用，不暴露给模型主动写）：`create_card`、`update_card`、`delete_card`、`activate_card`、`import_st_card`、`export_cards`、`add_session_note`、`delete_session_note`、`set_affection`、`set_session_summary`、`create_snippet`、`delete_snippet`。
 - **面板上下文**（`@ui.context(id="main")`）：返回当前设置、激活角色、卡片简表、话术列表与状态。
 - **面板 surface id / context 约束（hosted-tsx 实测结论）**：`plugin.toml` 中 `[[plugin.ui.panel]]` 的 `id` 取宿主惯例值 `main`；动作分发按 `panel:<surface_id>` 校验。**`mode="hosted-tsx"` 时，清单 `id`、清单 `context` 与 `@ui.context(id=...)` 三者必须同名（本插件均为 `main`）**。本机实测：把 `context` 解耦成 `dashboard` 后，面板加载路由按 `panel:dashboard` 查找 surface 返回 404（`PLUGIN_UI_SURFACE_NOT_FOUND`），context 数据不下发、面板动作无法绑定，会话档案按钮点击无响应。`context` 与 `id` 不同名仅在 `mode="static"` 老式 iframe 面板上被宿主兼容；hosted-tsx 不要照搬。
-- **面板动作**（`@ui.action`）：`save_card`、`import_card`、`save_settings`，复用 AI 入口逻辑的薄包装（激活 / 删除卡片、加 / 删备注、更新好感度、保存 / 删除话术），以及剧场补齐动作 `send_to_theater`、`theater_stories`、`remember_theater_summary`。
+- **面板动作**（`@ui.action`）：`save_card`、`import_card`、`save_settings`，复用 AI 入口逻辑的薄包装（激活 / 删除卡片、加 / 删备注、更新好感度、保存 / 删除话术），以及剧场补齐动作 `send_to_theater`、`theater_stories`、`remember_theater_summary`、`import_theater_story`，和单卡导出 `export_card`。
 - 面板为 hosted-tsx，五标签页：角色卡 / 会话档案 / 话术 / 小剧场 / 设置。
 
 ## 记忆隔离

@@ -2,6 +2,13 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 风格，版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [0.2.11] - 2026-12-05
+
+### Added
+
+- **剧场剧本反导入为角色卡**：小剧场页读取既有剧本后，可单条反向导入插件角色卡。字段映射：标题→角色名、背景→角色描述、角色身份→性格、玩家身份→场景、作者→创作者；开场白与示例对话剧场侧无对应内容，留空由面板补填。按 `story_id` 幂等——`theater_links` 反查命中已有卡则覆盖更新映射字段，未命中建新卡并写映射，重复导入不产生重复卡。
+- **单卡导出 SillyTavern V2 JSON**：角色卡列表每张卡可导出为 `chara_card_v2` JSON 下载（含内嵌世界书 `character_book.entries`）；不含会话档案、好感度与私有备注。与既有全量备份导出（`export_cards`，含档案与话术）用途区分。
+
 ## [0.2.10] - 2026-12-05
 
 ### Fixed

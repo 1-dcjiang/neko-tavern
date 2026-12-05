@@ -44,6 +44,10 @@
   "entry.theater_stories.description": "仅供面板调用：读取原生小剧场已安装剧本及其角色身份（反向读取，只读既有接口，不改剧场）。",
   "entry.remember_theater_summary.name": "保存剧场关系摘要",
   "entry.remember_theater_summary.description": "仅供面板调用：把一段剧场演绎后的公开关系摘要存回本插件私有档案；只写插件私有库，不进入宿主本体日常记忆。",
+  "entry.import_theater_story.name": "导入剧场剧本为角色卡",
+  "entry.import_theater_story.description": "仅供面板调用：把原生小剧场里的既有剧本反向导入为插件角色卡；按 story_id 幂等，重复导入覆盖更新已有卡，不产生重复卡。",
+  "entry.export_card.name": "导出角色卡为 ST V2 JSON",
+  "entry.export_card.description": "仅供面板调用：把指定角色卡序列化为 SillyTavern chara_card_v2 JSON 返回，供前端下载；不含会话档案与宿主私有备注。",
 
   "entry.save_card.name": "保存角色卡（面板）",
   "entry.save_card.description": "仅供面板调用：保存角色卡表单。card 带 card_id 时更新该卡，否则新建并自动设为当前角色。",
@@ -82,5 +86,7 @@
   "ui.send_to_theater.label": "送入小剧场",
   "ui.theater_stories.label": "读取剧场剧本",
   "ui.remember_theater_summary.label": "保存剧场关系摘要",
+  "ui.import_theater_story.label": "导入剧场剧本到角色卡",
+  "ui.export_card.label": "导出角色卡 JSON",
   "ui.open_theater.label": "进入小剧场"
 }

@@ -44,6 +44,10 @@
   "entry.theater_stories.description": "Panel only: read scripts already installed in the native theater and their character identities (reverse read; read-only, the theater is not modified).",
   "entry.remember_theater_summary.name": "Save theater relationship summary",
   "entry.remember_theater_summary.description": "Panel only: store a public relationship summary after a theater run into this plugin's private archive; it never enters the host daily memory.",
+  "entry.import_theater_story.name": "Import theater script as card",
+  "entry.import_theater_story.description": "Panel only: reverse-import an existing native theater script into a plugin card. Idempotent by story_id; repeated import overwrites the mapped fields of the existing card and never duplicates it.",
+  "entry.export_card.name": "Export card as ST V2 JSON",
+  "entry.export_card.description": "Panel only: serialize the given card into a SillyTavern chara_card_v2 JSON for the frontend to download; session archive and private host notes are not included.",
 
   "entry.save_card.name": "Save card (panel)",
   "entry.save_card.description": "Panel only: save the card form. A card carrying card_id updates that card; otherwise a new card is created and activated.",
@@ -82,5 +86,7 @@
   "ui.send_to_theater.label": "Send to theater",
   "ui.theater_stories.label": "Read theater scripts",
   "ui.remember_theater_summary.label": "Save theater summary",
+  "ui.import_theater_story.label": "Import theater script to card",
+  "ui.export_card.label": "Export card JSON",
   "ui.open_theater.label": "Open theater"
 }
