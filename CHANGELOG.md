@@ -2,6 +2,12 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 风格，版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [0.2.9] - 2026-12-05
+
+### Fixed
+
+- **小剧场「读取剧场剧本 / 保存关系摘要」按钮点了无反应**：这两个原生按钮之前直接调用了 action 对象上的 `call(...)`，但宿主下发给面板的 action 是纯数据描述、并不挂载 `call` 方法，请求根本没离开面板，后端也收不到触发（插件日志里没有 `theater_stories` 记录）。现改为走面板动作的官方通道 `props.api.call(actionId, args)`，与 ActionButton / ActionForm 内部使用的桥接一致；读取既有剧本列表、保存演绎后关系摘要均可正常到达后端。
+
 ## [0.2.8] - 2026-12-05
 
 ### Fixed
