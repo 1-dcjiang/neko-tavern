@@ -340,7 +340,7 @@ export default function Panel(props: PluginSurfaceProps<State>) {
       return
     }
     try {
-      const res = await theaterStoriesAct.call({})
+      const res = await props.api.call("theater_stories", {})
       const stories = res?.value?.stories ?? res?.stories ?? []
       setTheaterStories(Array.isArray(stories) ? stories : [])
     } catch (err) {
@@ -360,7 +360,7 @@ export default function Panel(props: PluginSurfaceProps<State>) {
       return
     }
     try {
-      await rememberSummaryAct.call({ card_id: active?.id ?? "", summary })
+      await props.api.call("remember_theater_summary", { card_id: active?.id ?? "", summary })
       setTheaterSummaryDraft(() => ({ cardId: activeKey, value: "" }))
       setTheaterMsg("关系摘要已保存到私有档案。")
     } catch (err) {
