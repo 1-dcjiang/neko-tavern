@@ -274,9 +274,7 @@ export default function Panel(props: PluginSurfaceProps<State>) {
   // 设置表单
   const [cfgEnabled, setCfgEnabled] = useLocalState("c_enabled", () => state.config?.enabled ?? true)
   const [cfgConfirm, setCfgConfirm] = useLocalState("c_confirm", () => state.config?.confirm_destructive ?? true)
-  // 破坏性操作是否弹窗以已保存设置为准：设置页拨动开关但未点保存时，本地 cfgConfirm 与后端闸口不一致，
-  // 会出现「面板不弹窗、后端拒绝执行」或「面板弹了窗、后端其实没开确认」的错位。
-  const serverConfirm = state.config?.confirm_destructive ?? true
+  // confirm_destructive 开关仍作用于后端确认闸口；前端破坏性按钮不再走宿主确认弹窗，直接带 confirmed=true 调用。
   const [cfgWorld, setCfgWorld] = useLocalState("c_world", () => state.config?.include_worldbook_in_persona ?? true)
   const [cfgExample, setCfgExample] = useLocalState("c_example", () => state.config?.include_example_in_persona ?? false)
   const [theaterStories, setTheaterStories] = useLocalState("th_stories", () => [] as TheaterStory[])
@@ -420,7 +418,6 @@ export default function Panel(props: PluginSurfaceProps<State>) {
                           // 删掉当前角色会自动切到别的卡：会话档案草稿随之丢弃，避免切回时复活
                           if (c.id === state.active_card_id) resetSessionDrafts()
                         }}
-                        confirm={serverConfirm ? `删除「${c.name}」及其会话档案？此操作不可撤销。` : undefined}
                       >
                         删除
                       </ActionButton>
@@ -505,7 +502,6 @@ export default function Panel(props: PluginSurfaceProps<State>) {
                 <ActionButton
                   action={deleteCard ?? fallbackAction("delete_card_ui")}
                   values={{ card_id: loadedFor, confirmed: true }}
-                  confirm={serverConfirm ? `删除「${name || "(未命名)"}」及其会话档案？此操作不可撤销。` : undefined}
                   onResult={() => clearForm()}
                 >
                   删除这张卡
@@ -582,7 +578,6 @@ export default function Panel(props: PluginSurfaceProps<State>) {
                     <ActionButton
                       action={deleteNote ?? fallbackAction("delete_note_ui")}
                       values={{ note_id: n.id, card_id: active.id, confirmed: true }}
-                      confirm={serverConfirm ? "删除这条备注？此操作不可撤销。" : undefined}
                     >
                       删除备注
                     </ActionButton>
@@ -628,7 +623,6 @@ export default function Panel(props: PluginSurfaceProps<State>) {
                   <ActionButton
                     action={deleteSnippet ?? fallbackAction("delete_snippet_ui")}
                     values={{ snippet_id: s.id, confirmed: true }}
-                    confirm={serverConfirm ? "删除这条话术？此操作不可撤销。" : undefined}
                   >
                     删除话术
                   </ActionButton>
@@ -668,9 +662,6 @@ export default function Panel(props: PluginSurfaceProps<State>) {
                 <ActionButton
                   action={sendToTheater ?? fallbackAction("send_to_theater")}
                   values={{ card_id: theaterTargetId, force: true, confirmed: true }}
-                  confirm={serverConfirm
-                    ? "重新送入会先删除该剧本及其全部会话、回执与归档，再按最新角色卡导入；游玩记录不可恢复，若随后导入失败，已删除的旧剧本也不会恢复。确定继续？"
-                    : undefined}
                   onResult={() => loadTheaterStories()}
                 >
                   重新送入（同步最新设定）

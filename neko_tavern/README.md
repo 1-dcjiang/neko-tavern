@@ -46,7 +46,7 @@ N.E.K.O 原生 Python 插件：在 N.E.K.O 里管理酒馆风格的**角色卡**
 | 设置项 | 默认值 | 说明 |
 | --- | --- | --- |
 | `enabled` | `true` | 是否启用插件 |
-| `confirm_destructive` | `true` | 删除类操作是否需要二次确认 |
+| `confirm_destructive` | `true` | 破坏性操作（删除 / 重新送入）后端确认闸口：AI 入口与不经面板的调用需传 `confirmed=true`；面板按钮直调 |
 | `include_worldbook_in_persona` | `true` | 人设装配时是否带上常驻世界书条目 |
 | `include_example_in_persona` | `false` | 人设装配时是否带上示例对话 |
 | `max_cards` | `200` | 角色卡数量上限 |
