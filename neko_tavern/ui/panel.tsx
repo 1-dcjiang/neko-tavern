@@ -137,35 +137,16 @@ const tabBtnActive = {
   fontWeight: 600,
 }
 
-// 宿主在插件刚加载完的几百毫秒里可能还没把 entry 注册表发布出去，此时面板手里
+// 宿主在插件刚加载完的数秒里可能还没把 entry 注册表发布出去，此时面板手里
 // 已有的 action 一旦调用就会被后端以 404「is not a plugin entry」拒绝。这类失败是
 // 瞬时的（entry 随后就会注册上），直接退避重试即可，不该让用户看到控件错误。
-const ACTION_RETRY_DELAYS = [300, 800, 1600]
+// 冷启动注册表异步刷新窗口可能持续数秒，退避要覆盖到这个量级；非「未就绪」错误
+// （参数错误、后端执行失败等）不重试，立即抛出。
+const ACTION_RETRY_DELAYS = [200, 500, 1000, 2000, 4000]
 
 function isActionNotReady(err: unknown): boolean {
   const msg = String((err as Error)?.message ?? err ?? "")
   return /not a plugin entry|PLUGIN_UI_ACTION_NOT_FOUND|ACTION_NOT_FOUND|尚未就绪|未注册/i.test(msg)
-}
-
-function retryAction(action: HostedAction): HostedAction {
-  const flag = "__nekoRetryWrapped"
-  if ((action as unknown as Record<string, unknown>)[flag]) return action
-  const rawCall = action.call
-  if (typeof rawCall !== "function") return action
-  const wrapped = (async (...args: unknown[]) => {
-    let lastError: unknown
-    for (let attempt = 0; attempt <= ACTION_RETRY_DELAYS.length; attempt += 1) {
-      try {
-        return await rawCall.apply(action, args)
-      } catch (err) {
-        lastError = err
-        if (!isActionNotReady(err) || attempt === ACTION_RETRY_DELAYS.length) throw err
-        await new Promise((resolve) => setTimeout(resolve, ACTION_RETRY_DELAYS[attempt]))
-      }
-    }
-    throw lastError
-  }) as HostedAction["call"]
-  return { ...action, call: wrapped, [flag]: true } as HostedAction
 }
 
 function fallbackAction(id: string): HostedAction {
@@ -185,6 +166,31 @@ export default function Panel(props: PluginSurfaceProps<State>) {
     setCachedActions(actions)
   }
   const effectiveActions = cachedActions.length > 0 ? cachedActions : actions
+
+  // 统一调用出口：按钮包装路径与直连 api.call 路径都走这里，共享同一套未就绪退避重试。
+  const callAction = async (actionId: string, args?: Record<string, unknown>) => {
+    let lastError: unknown
+    for (let attempt = 0; attempt <= ACTION_RETRY_DELAYS.length; attempt += 1) {
+      try {
+        return await props.api.call(actionId, args)
+      } catch (err) {
+        lastError = err
+        if (!isActionNotReady(err) || attempt === ACTION_RETRY_DELAYS.length) throw err
+        await new Promise((resolve) => setTimeout(resolve, ACTION_RETRY_DELAYS[attempt]))
+      }
+    }
+    throw lastError
+  }
+
+  const retryAction = (action: HostedAction): HostedAction => {
+    const flag = "__nekoRetryWrapped"
+    if ((action as unknown as Record<string, unknown>)[flag]) return action
+    return {
+      ...action,
+      call: (...args: unknown[]) => callAction(action.id, args?.[0] as Record<string, unknown> | undefined),
+      [flag]: true,
+    } as HostedAction
+  }
 
   const findAction = (id: string): HostedAction | undefined => {
     const found = effectiveActions.find((a: HostedAction) => a.id === id)
@@ -345,7 +351,7 @@ export default function Panel(props: PluginSurfaceProps<State>) {
       return
     }
     try {
-      const res = await props.api.call("theater_stories", {})
+      const res = await callAction("theater_stories", {})
       // 宿主桥接回包形状：{ plugin_id, action_id, result: { stories, character_id } }；
       // 兼容旧扁平 / Ok.value 未拆包两种历史形状，逐级回退。
       const stories = res?.result?.stories ?? res?.stories ?? res?.value?.stories ?? []
@@ -367,7 +373,7 @@ export default function Panel(props: PluginSurfaceProps<State>) {
       return
     }
     try {
-      await props.api.call("remember_theater_summary", { card_id: active?.id ?? "", summary })
+      await callAction("remember_theater_summary", { card_id: active?.id ?? "", summary })
       setTheaterSummaryDraft(() => ({ cardId: activeKey, value: "" }))
       setTheaterMsg("关系摘要已保存到私有档案。")
     } catch (err) {
@@ -382,7 +388,7 @@ export default function Panel(props: PluginSurfaceProps<State>) {
       return
     }
     try {
-      const res = await props.api.call("import_theater_story", { story_id: story.story_id })
+      const res = await callAction("import_theater_story", { story_id: story.story_id })
       const reused = res?.result?.reused ?? res?.reused
       setTheaterMsg(reused ? "已更新已有角色卡。" : "已导入为新角色卡。")
       await props.api.refresh()
@@ -398,7 +404,7 @@ export default function Panel(props: PluginSurfaceProps<State>) {
       return
     }
     try {
-      const res = await props.api.call("export_card", { card_id: cardId })
+      const res = await callAction("export_card", { card_id: cardId })
       const dirPath = res?.result?.dir_path ?? res?.dir_path ?? ""
       const fileName = res?.result?.file_name ?? res?.file_name ?? ""
       if (!dirPath) throw new Error("未返回导出目录路径")
