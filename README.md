@@ -83,6 +83,8 @@ python scripts/check_consistency.py
 
 - [使用指南](./neko_tavern/docs/guide.md)
 - [设计说明](./neko_tavern/docs/design.md)
+- [自研小剧场落地计划](./neko_tavern/docs/plan-self-theater.md)
+- [自研小剧场调研备忘](./neko_tavern/docs/research-self-theater.md)
 - [变更记录](./CHANGELOG.md)
 - [路线图](./PLAN.md)
 - [未完成事项](./UNVERIFIED.md)
