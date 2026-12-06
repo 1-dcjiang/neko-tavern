@@ -2,6 +2,12 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 风格，版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [0.2.15] - 2026-12-06
+
+### Changed
+
+- **优化插件简介描述**：列表短描述与详情页长描述前置核心卖点（角色卡管理、导入 SillyTavern 卡、世界书条目、快捷话术、好感/备注/摘要、人设装配、送入小剧场），压缩括号堆叠与冗余表述；补充 RP、人设卡、worldbook、character sheet 等搜索关键词。
+
 ## [0.2.14] - 2026-12-06
 
 ### Docs

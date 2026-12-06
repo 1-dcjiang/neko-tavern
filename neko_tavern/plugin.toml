@@ -1,14 +1,14 @@
 [plugin]
 id = "neko_tavern"
 name = "酒馆伙伴"
-description = "在 N.E.K.O 里管理酒馆风格的角色卡与会话档案：角色描述/性格/场景/开场白/示例对话/世界书条目/快捷话术，按角色存好感度、备注与摘要；可导入 SillyTavern V1/V2/V3 角色卡（JSON/PNG）。对话仍走 N.E.K.O 宿主通道，插件负责角色卡持久化与人设装配，不另起模型后端、不改写宿主本体人格。"
-short_description = "角色卡 + 会话档案管理：建卡/导入酒馆卡/世界书条目/话术片段，按角色存好感与备注，装配当前角色人设。"
+description = "在 N.E.K.O 中管理酒馆风格的角色卡与会话档案：维护角色描述、性格、场景、开场白、示例对话、世界书条目与快捷话术；按角色保存好感度、备注与关系摘要，装配当前角色人设；支持导入 SillyTavern V1/V2/V3 角色卡（JSON / PNG），并可把角色卡送入原生小剧场演绎。对话仍走 N.E.K.O 宿主模型通道，插件只负责角色卡持久化、档案管理与人设装配，不另起模型后端、不改写宿主本体人格。"
+short_description = "酒馆风格角色卡与会话档案管理：建卡、导入 SillyTavern 卡、世界书条目与快捷话术，按角色存好感度/备注/摘要，装配当前角色人设，可送入小剧场。"
 keywords = [
-    "酒馆", "角色卡", "角色", "角色扮演", "人设", "世界书", "词条", "快捷回复", "话术",
-    "开场白", "好感度", "档案", "备注", "st", "tavern", "character", "character card",
-    "roleplay", "persona", "lorebook", "world info", "quick reply", "greeting",
+    "酒馆", "角色卡", "角色", "角色扮演", "RP", "人设", "人设卡", "世界书", "词条", "快捷回复", "话术",
+    "开场白", "好感度", "档案", "备注", "st", "tavern", "character", "character card", "character sheet",
+    "roleplay", "persona", "lorebook", "worldbook", "world info", "quick reply", "greeting",
 ]
-version = "0.2.14"
+version = "0.2.15"
 type = "plugin"
 entry = "plugin.plugins.neko_tavern:NekoTavernPlugin"
 
