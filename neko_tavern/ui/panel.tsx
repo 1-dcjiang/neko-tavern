@@ -303,6 +303,7 @@ export default function Panel(props: PluginSurfaceProps<State>) {
   const [castMsg, setCastMsg] = useLocalState("th_cast_msg", () => "")
   // 登台设置写入：面板显式提交 enabled + 所选角色（宿主唯一一处被插件改动的剧场设置）
   const [castPick, setCastPick] = useLocalState("th_cast_pick", () => "")
+  const [castGuideMsg, setCastGuideMsg] = useLocalState("th_cast_guide_msg", () => "")
   // 剧场剧本按哪个角色读取：空串表示跟随当前角色
   const [theaterReadCharacter, setTheaterReadCharacter] = useLocalState("th_read_char", () => "")
   const [theaterReadCurrent, setTheaterReadCurrent] = useLocalState("th_read_current", () => true)
@@ -360,6 +361,9 @@ export default function Panel(props: PluginSurfaceProps<State>) {
   const theaterTargetId = theaterOptions.some((o) => o.value === theaterPickedId)
     ? theaterPickedId
     : (active?.id ?? "")
+  // 送入剧场的卡名，以及宿主已安装角色里的同名项：决定「卡面角色能不能本人登台」
+  const theaterTargetName = (state.cards ?? []).find((c) => c.id === theaterTargetId)?.name ?? ""
+  const castSameName = (castInfo?.characters ?? []).find((c) => c.name === theaterTargetName)
 
   const loadTheaterStories = async () => {
     setTheaterMsg("")
@@ -461,34 +465,36 @@ export default function Panel(props: PluginSurfaceProps<State>) {
   const castName = (id: string) =>
     castInfo?.characters.find((c) => c.character_id === id)?.name ?? (id || "—")
 
-  const applyCast = async (enabled: boolean) => {
-    setCastMsg("")
-    if (!castApplyAct) {
-      setCastMsg("操作未注册，请重载插件后重试")
-      return
-    }
-    const target = enabled ? castPick : ""
-    if (enabled && !target) {
-      setCastMsg("请先选择一个要登台的角色")
-      return
-    }
+  // 写入登台设置：返回一句结果文案，由调用方决定显示在哪张卡片里
+  const applyCast = async (enabled: boolean, pick?: string): Promise<string> => {
+    if (!castApplyAct) return "操作未注册，请重载插件后重试"
+    const target = enabled ? (pick ?? castPick) : ""
+    if (enabled && !target) return "请先选择一个要登台的角色"
     try {
       const res = await callAction("theater_set_cast", { enabled, character_id: target })
       const result = res?.result ?? res?.value ?? res
       if (result?.supported === false) {
-        setCastMsg("当前宿主版本还不支持写入登台设置，升级本体小剧场后再试。")
-        return
+        return "当前宿主版本还不支持写入登台设置，升级本体小剧场后再试。"
       }
-      setCastMsg(
-        enabled
-          ? `已在宿主小剧场设「${castName(target)}」登台。`
-          : "已关闭「指定已安装角色登台」，剧场回到跟随当前角色。",
-      )
+      setCastPick(() => (enabled ? target : ""))
       await loadCastOptions()
       await loadTheaterStories()
+      return enabled
+        ? `已在宿主小剧场设「${castName(target)}」登台。`
+        : "已关闭「指定已安装角色登台」，剧场回到跟随当前角色。"
     } catch (err) {
-      setCastMsg(err instanceof Error ? err.message : "写入登台设置失败")
+      return err instanceof Error ? err.message : "写入登台设置失败"
     }
+  }
+
+  const applyCastFromCard = async (enabled: boolean) => {
+    setCastMsg("")
+    setCastMsg(await applyCast(enabled))
+  }
+
+  const applyCastFromGuide = async (id: string) => {
+    setCastGuideMsg("")
+    setCastGuideMsg(await applyCast(true, id))
   }
 
   return (
@@ -792,18 +798,60 @@ export default function Panel(props: PluginSurfaceProps<State>) {
                   action={sendToTheater ?? fallbackAction("send_to_theater")}
                   values={{ card_id: theaterTargetId }}
                   tone="primary"
-                  onResult={() => loadTheaterStories()}
+                  onResult={() => {
+                    loadTheaterStories()
+                    loadCastOptions()
+                  }}
                 >
                   送入小剧场
                 </ActionButton>
                 <ActionButton
                   action={sendToTheater ?? fallbackAction("send_to_theater")}
                   values={{ card_id: theaterTargetId, force: true, confirmed: true }}
-                  onResult={() => loadTheaterStories()}
+                  onResult={() => {
+                    loadTheaterStories()
+                    loadCastOptions()
+                  }}
                 >
                   重新送入（同步最新设定）
                 </ActionButton>
               </Inline>
+              <Field label="谁登台演绎">
+                <Stack>
+                  <Text color="muted">
+                    默认跟随当前角色：卡面人设作为叠加设定交给当前登台角色演绎。若想让卡面角色本人登台，宿主里需要有同名已安装角色，并开启「指定已安装角色登台」。
+                  </Text>
+                  {!castInfo && (
+                    <Inline gap={2} wrap>
+                      <button type="button" style={secondaryBtn} onClick={loadCastOptions}>
+                        检查宿主有没有同名角色
+                      </button>
+                    </Inline>
+                  )}
+                  {castInfo && castSameName && (
+                    <Stack>
+                      <Text color="muted">
+                        宿主已安装同名角色「{castSameName.name}」，可直接设为登台角色。
+                      </Text>
+                      <Inline gap={2} wrap>
+                        <button
+                          type="button"
+                          style={secondaryBtn}
+                          onClick={() => applyCastFromGuide(castSameName.character_id)}
+                        >
+                          让「{castSameName.name}」登台
+                        </button>
+                      </Inline>
+                    </Stack>
+                  )}
+                  {castInfo && !castSameName && (
+                    <Text color="muted">
+                      宿主已安装角色里没有「{theaterTargetName || "当前角色"}」：仍按叠加设定演绎。要让本人登台，先在 N.E.K.O 里安装同名角色，再回到本页点「读取登台角色」后设置。
+                    </Text>
+                  )}
+                  {castGuideMsg && <Alert tone="info">{castGuideMsg}</Alert>}
+                </Stack>
+              </Field>
               <Divider />
               <Field label="演绎后关系摘要（存回私有档案，不进本体记忆）">
                 <Textarea
@@ -901,10 +949,10 @@ export default function Panel(props: PluginSurfaceProps<State>) {
                 />
               </Field>
               <Inline gap={2} wrap>
-                <button type="button" style={secondaryBtn} onClick={() => applyCast(true)}>
+                <button type="button" style={secondaryBtn} onClick={() => applyCastFromCard(true)}>
                   应用（开启登台）
                 </button>
-                <button type="button" style={secondaryBtn} onClick={() => applyCast(false)}>
+                <button type="button" style={secondaryBtn} onClick={() => applyCastFromCard(false)}>
                   关闭登台（跟随当前角色）
                 </button>
               </Inline>
