@@ -971,7 +971,14 @@ export default function Panel(props: PluginSurfaceProps<State>) {
                   <Stack>
                     {state.theater_links.map((link) => (
                       <Text key={`${link.card_id}:${link.story_id}`} color="muted">
-                        {cardName(link.card_id)} · {link.title || "—"} · 剧本 {link.story_id}
+                        {[
+                          cardName(link.card_id),
+                          // 剧本标题默认取卡名，与卡名重复时只显示一次，别写成「星野汐 · 星野汐」
+                          link.title && link.title !== cardName(link.card_id) ? link.title : "",
+                          `剧本 ${link.story_id}`,
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
                       </Text>
                     ))}
                   </Stack>
