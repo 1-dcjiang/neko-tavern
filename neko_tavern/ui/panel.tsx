@@ -188,6 +188,30 @@ export default function Panel(props: PluginSurfaceProps<State>) {
     throw lastError
   }
 
+  // 宿主桥接自己抛的是浏览器英文异常（它的 postMessage 抛 DOMException 就是这种），
+  // 直接摊在面板上既看不懂，也会让人误以为数据没保存。统一翻成能照着做的中文。
+  const describeBridgeError = (err: unknown): string => {
+    const raw = String((err as Error)?.message ?? err ?? "").trim()
+    if (/could not be cloned/i.test(raw)) {
+      return "宿主桥接没能转交这次数据（浏览器无法复制面板里的对象）。动作可能已经保存，请重载面板后核对。"
+    }
+    if (/Hosted surface request timed out/i.test(raw)) {
+      return "宿主长时间没有回应（桥接超时）。动作可能已经保存，请重载面板后核对。"
+    }
+    return raw
+  }
+
+  // 刷新宿主上下文只是锦上添花：动作已经落库，刷新失败绝不能把「保存成功」显示成失败。
+  // 返回空串＝刷新成功；否则返回一句可直接展示的告警，由调用方决定挂到哪个提示位。
+  const refreshPanel = async (): Promise<string> => {
+    try {
+      await props.api.refresh()
+      return ""
+    } catch (err) {
+      return describeBridgeError(err) || "面板刷新失败，可重载面板后核对结果。"
+    }
+  }
+
   const retryAction = (action: HostedAction): HostedAction => {
     const flag = "__nekoRetryWrapped"
     if ((action as unknown as Record<string, unknown>)[flag]) return action
@@ -227,12 +251,14 @@ export default function Panel(props: PluginSurfaceProps<State>) {
         // 宿主 ActionButton 调完 api.call 会自己 api.refresh()；自绘按钮必须补上这一步。
         // 少了它，后端已经落库、列表 / 表单还是旧的，用户会重复点（多出导入卡、备注、话术），
         // 「载入当前角色到表单」再保存还会把刚写的内容覆盖回旧值。
-        await props.api.refresh()
+        const refreshWarn = await refreshPanel()
         opts.onResult?.(res)
+        // 刷新失败不改变「动作成功」的结论，只提醒列表可能还是旧的。
+        if (refreshWarn) setBtnError(() => ({ slot, msg: refreshWarn }))
       } catch (err) {
         setBtnError(() => ({
           slot,
-          msg: String((err as Error)?.message ?? err) || "调用失败，请再点一次",
+          msg: describeBridgeError(err) || "调用失败，请再点一次",
         }))
       } finally {
         setBtnBusy((prev: string[]) => prev.filter((item: string) => item !== slot))
@@ -474,7 +500,7 @@ export default function Panel(props: PluginSurfaceProps<State>) {
       setTheaterMemoryAvailable(memoryFlag === false ? false : memoryFlag === true ? true : null)
       setTheaterReadUsed(target)
     } catch (err) {
-      setTheaterMsg(err instanceof Error ? err.message : "读取剧场剧本失败")
+      setTheaterMsg(describeBridgeError(err) || "读取剧场剧本失败")
     }
   }
 
@@ -492,11 +518,13 @@ export default function Panel(props: PluginSurfaceProps<State>) {
     try {
       await callAction("remember_theater_summary", { card_id: active?.id ?? "", summary })
       // 摘要已追加到私有档案：不刷新的话，之后在档案页点「保存摘要」会用旧值把刚追加的盖掉。
-      await props.api.refresh()
+      const refreshWarn = await refreshPanel()
       setTheaterSummaryDraft(() => ({ cardId: activeKey, value: "" }))
-      setTheaterMsg("关系摘要已保存到私有档案。")
+      setTheaterMsg(
+        refreshWarn ? `关系摘要已保存到私有档案。（${refreshWarn}）` : "关系摘要已保存到私有档案。",
+      )
     } catch (err) {
-      setTheaterMsg(err instanceof Error ? err.message : "保存摘要失败")
+      setTheaterMsg(describeBridgeError(err) || "保存摘要失败")
     }
   }
 
@@ -517,10 +545,11 @@ export default function Panel(props: PluginSurfaceProps<State>) {
       const reused = result?.reused === true
       // 后端为避开用户自建卡而另建新卡时会回一句说明，优先显示它。
       const note = typeof result?.note === "string" ? result.note : ""
-      setTheaterMsg(note || (reused ? "已更新已有角色卡。" : "已导入为新角色卡。"))
-      await props.api.refresh()
+      const refreshWarn = await refreshPanel()
+      const done = note || (reused ? "已更新已有角色卡。" : "已导入为新角色卡。")
+      setTheaterMsg(refreshWarn ? `${done}（${refreshWarn}）` : done)
     } catch (err) {
-      setTheaterMsg(err instanceof Error ? err.message : "导入剧场剧本失败")
+      setTheaterMsg(describeBridgeError(err) || "导入剧场剧本失败")
     }
   }
 
@@ -539,7 +568,7 @@ export default function Panel(props: PluginSurfaceProps<State>) {
       setExportedFile(fileName)
       setCardMsg(`已保存角色卡 JSON${fileName ? `：${fileName}` : ""}，点下方入口可直接打开所在文件夹。`)
     } catch (err) {
-      setCardMsg(err instanceof Error ? err.message : "导出角色卡失败")
+      setCardMsg(describeBridgeError(err) || "导出角色卡失败")
     }
   }
 
@@ -561,7 +590,7 @@ export default function Panel(props: PluginSurfaceProps<State>) {
         characters,
       }))
     } catch (err) {
-      setCastMsg(err instanceof Error ? err.message : "读取登台角色失败")
+      setCastMsg(describeBridgeError(err) || "读取登台角色失败")
     }
   }
 
@@ -597,7 +626,7 @@ export default function Panel(props: PluginSurfaceProps<State>) {
       }
       return `已在宿主小剧场设「${castName(applied)}」登台。`
     } catch (err) {
-      return err instanceof Error ? err.message : "写入登台设置失败"
+      return describeBridgeError(err) || "写入登台设置失败"
     }
   }
 
