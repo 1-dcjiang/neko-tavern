@@ -194,6 +194,15 @@ def _ending_beat(title: str, situation: str) -> dict[str, Any]:
     }
 
 
+def story_id_for_card(card_id: str) -> str:
+    """送入剧场时由角色卡 id 派生的剧本 id：``tv_<card_id>``，并按后端 id 上限截断。
+
+    反导入需要反查「这条剧本是不是某张卡自己送出去的」，派生口径只能有一处，
+    两边各写一份 ``f"tv_..."[:128]`` 早晚会漂。
+    """
+    return f"tv_{str(card_id or '').strip()}"[:128]
+
+
 def build_numeric_package(
     card: dict[str, Any],
     snippets: list[dict[str, Any]] | None = None,
@@ -209,7 +218,7 @@ def build_numeric_package(
 
     name = _text(card.get("name", ""), model.MAX_NAME) or "无名角色"
     card_id = str(card.get("id") or "").strip() or model.new_id()
-    story_id = f"tv_{card_id}"[:128]
+    story_id = story_id_for_card(card_id)
 
     identity = _identity_text(card)
     background = _intro_background(card, snippets)

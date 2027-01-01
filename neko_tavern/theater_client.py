@@ -22,6 +22,22 @@ import urllib.request
 from typing import Any
 
 DEFAULT_BASE_URL = "http://127.0.0.1:48911"
+
+
+def _env_base_url() -> str:
+    """按环境变量取宿主基址：显式剧场地址优先，其次跟随宿主主服务端口。
+
+    宿主的主服务端口可改（``NEKO_MAIN_SERVER_PORT``，默认 48911，官方文档与
+    docker 配置都这么写）。只认写死的 48911 时，改过端口的宿主演剧场接口会全部连不上，
+    而插件声明的 ``system.env:read`` 本就是为了读这类宿主变量。
+    """
+    explicit = str(os.environ.get("NEKO_THEATER_BASE_URL") or "").strip()
+    if explicit:
+        return explicit
+    port = str(os.environ.get("NEKO_MAIN_SERVER_PORT") or "").strip()
+    if port.isdigit():
+        return f"http://127.0.0.1:{port}"
+    return ""
 _TOKEN_PATH = "/api/config/page_config"
 
 
@@ -47,9 +63,7 @@ class TheaterClient:
     """对 theater-numeric 既有接口的薄封装。"""
 
     def __init__(self, base_url: str | None = None, timeout: float = 15.0) -> None:
-        self._base = (
-            base_url or os.environ.get("NEKO_THEATER_BASE_URL") or DEFAULT_BASE_URL
-        ).rstrip("/")
+        self._base = (base_url or _env_base_url() or DEFAULT_BASE_URL).rstrip("/")
         self._timeout = timeout
         self._token: str | None = None
         # 并发取 / 清 token 时串行化，避免重复取 token 或多重试。

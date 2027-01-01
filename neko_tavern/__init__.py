@@ -1427,6 +1427,17 @@ class NekoTavernPlugin(NekoPluginBase):
             if kept_card is None:
                 kept_card = linked
 
+        # 这张「剧场导入生成的卡」后来被自己送入过剧场，宿主里就有了它自己那条剧本
+        # （story_id == tv_<card_id>）。那条包是按本卡字段**截断后**编译的：再导回来
+        # 等于用截断版覆盖本卡的完整设定，且没有确认、不能撤销。改了设定应该「重新送入」。
+        if existing is not None:
+            own_story = theater_pack.story_id_for_card(str(existing.get("id") or ""))
+            if story_id == own_story:
+                return Err(SdkError(
+                    "这条剧本就是这张卡自己送入剧场时生成的包（内容按送入规则截断过），"
+                    "导入会把它覆盖成同一份截断版本，已阻止；要同步改动请用「重新送入（同步最新设定）」。"
+                ))
+
         reused = existing is not None
         note = ""
         try:

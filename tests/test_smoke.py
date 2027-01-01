@@ -1477,3 +1477,41 @@ def test_import_keeps_quiet_when_nothing_is_lost() -> None:
     joined = " | ".join(imported.value["meta"]["warnings"])
     assert "已截断" not in joined
     assert "世界书原文" not in joined
+
+
+def test_import_theater_story_refuses_own_outbound_story() -> None:
+    """反导入卡再送入剧场后，导入它自己那条剧本会把完整设定覆盖成截断版：必须拒绝。"""
+    plugin = _make_plugin()
+    _run(plugin.on_startup())
+    plugin._theater = FakeTheater(stories=[_THEATER_ROW])
+    created = _run(plugin.import_theater_story(story_id="tv_f64ea1b30d56455f"))
+    card_id = created.value["card_id"]
+
+    long_description = "这是我自己补完的完整设定。" * 40
+    plugin._store.update_card(
+        card_id, {"description": long_description, "personality": "我手写的性格"}
+    )
+    before = plugin._store.get_card(card_id)
+    assert len(before["description"]) > 100
+
+    # 送入后宿主里出现这张卡自己那条剧本，标题与身份都取自本卡（送入同时写入剧场映射）
+    own_story = f"tv_{card_id}"[:128]
+    plugin._store.upsert_theater_link(card_id, own_story, "星野汐")
+    plugin._theater = FakeTheater(stories=[dict(_THEATER_ROW, story_id=own_story)])
+    res = _run(plugin.import_theater_story(story_id=own_story))
+
+    assert res.ok is False
+    assert "重新送入" in str(res.error)
+    after = plugin._store.get_card(card_id)
+    assert after["description"] == before["description"]
+    assert after["personality"] == before["personality"]
+
+
+def test_story_id_for_card_matches_send_path() -> None:
+    """发送与反导入共用同一个派生口径，避免两边各写一份截断规则、早晚漂掉。"""
+    from neko_tavern import theater_pack
+
+    card_id = "0f3a1c9d8b7e4655a1b2c3d4e5f60718"
+    assert theater_pack.story_id_for_card(card_id) == f"tv_{card_id}"[:128]
+    assert theater_pack.story_id_for_card(" " + card_id + " ") == f"tv_{card_id}"[:128]
+    assert len(theater_pack.story_id_for_card("x" * 200)) == 128

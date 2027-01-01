@@ -177,3 +177,22 @@ def test_http_exception_wraps_into_client_error() -> None:
     client = _client([theater_client.http.client.RemoteDisconnected("remote closed")])
     with pytest.raises(theater_client.TheaterClientError):
         client.list_stories()
+
+
+def test_base_url_follows_host_main_server_port(monkeypatch: pytest.MonkeyPatch) -> None:
+    """宿主主服务端口可改（NEKO_MAIN_SERVER_PORT）：写死 48911 会导致全量连不上。"""
+    monkeypatch.delenv("NEKO_THEATER_BASE_URL", raising=False)
+    monkeypatch.setenv("NEKO_MAIN_SERVER_PORT", "50011")
+    assert theater_client.TheaterClient().base_url == "http://127.0.0.1:50011"
+
+
+def test_explicit_theater_base_url_env_wins(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("NEKO_MAIN_SERVER_PORT", "50011")
+    monkeypatch.setenv("NEKO_THEATER_BASE_URL", " http://127.0.0.1:49999/ ")
+    assert theater_client.TheaterClient().base_url == "http://127.0.0.1:49999"
+
+
+def test_non_numeric_port_env_falls_back_to_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("NEKO_THEATER_BASE_URL", raising=False)
+    monkeypatch.setenv("NEKO_MAIN_SERVER_PORT", "not-a-port")
+    assert theater_client.TheaterClient().base_url == theater_client.DEFAULT_BASE_URL
