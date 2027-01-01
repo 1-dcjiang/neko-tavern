@@ -147,7 +147,7 @@ class TheaterClient:
             "GET", "/api/theater-numeric/memory/stories" + _character_query(character_id)
         )
 
-    # ── 登台角色（宿主「指定已安装角色登台」开关，只读） ───────────────────
+    # ── 登台角色（宿主「指定已安装角色登台」开关：读状态 + 写选择） ─────────
 
     def cast_state(self) -> dict[str, Any]:
         """只读开关状态：宿主在该开关关闭时不读角色名单，因此这条请求永不涉及卡面内容。"""
@@ -156,6 +156,19 @@ class TheaterClient:
     def cast_options(self) -> dict[str, Any]:
         """只读开关 + 可登台的已安装角色名单（``character_id`` / ``name``）。"""
         return self._request("GET", "/api/theater-numeric/cast/options")
+
+    def set_cast_options(self, enabled: bool, character_id: str = "") -> dict[str, Any]:
+        """写登台开关与所选角色（宿主唯一一处由插件改动的剧场设置）。
+
+        宿主在关闭开关时会把 ``cast_character_id`` 一律写成空串（见 POST /cast/options
+        的 ``character_id.strip() if enabled else ""``），这里提前对齐同一语义：
+        关闭时不再发所选 id，避免本地以为「记住了角色」而宿主其实已清空。
+        """
+        payload = {
+            "enabled": bool(enabled),
+            "character_id": str(character_id or "").strip() if enabled else "",
+        }
+        return self._request("POST", "/api/theater-numeric/cast/options", payload)
 
     def import_package(self, package: dict[str, Any]) -> dict[str, Any]:
         return self._request("POST", "/api/theater-numeric/packages/import", package)

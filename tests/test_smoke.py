@@ -537,6 +537,9 @@ class FakeTheater:
         self._list_payload = list_payload
         self._cast_payload = {"ok": True, "enabled": False, "character_id": "", "characters": []}
         self._cast_error: Exception | None = None
+        self._cast_write_result: dict | None = None
+        self._cast_write_error: Exception | None = None
+        self.cast_writes: list[tuple[bool, str]] = []
         self.story_reads: list[str] = []
         self.memory_reads: list[str] = []
         self.base_url = "http://127.0.0.1:48911"
@@ -558,6 +561,19 @@ class FakeTheater:
         if self._cast_error is not None:
             raise self._cast_error
         return self._cast_payload
+
+    def set_cast_options(self, enabled: bool, character_id: str = ""):
+        self.cast_writes.append((bool(enabled), str(character_id)))
+        if self._cast_write_error is not None:
+            raise self._cast_write_error
+        if self._cast_write_result is not None:
+            return dict(self._cast_write_result)
+        # 镜像真实后端：关闭开关时把所选角色清空。
+        return {
+            "ok": True,
+            "enabled": bool(enabled),
+            "character_id": str(character_id) if enabled else "",
+        }
 
     def import_package(self, package):
         self.import_calls += 1
@@ -1245,3 +1261,83 @@ def test_theater_stories_hints_when_the_role_has_no_stage_access() -> None:
 
     assert res.ok is False
     assert "指定已安装角色登台" in str(res.error)
+
+
+def test_theater_set_cast_writes_switch_and_selected_character() -> None:
+    """开启登台时把 enabled + 选中角色写进宿主，并以宿主回执为准回报。"""
+    plugin = _make_plugin()
+    _run(plugin.on_startup())
+    fake = FakeTheater()
+    plugin._theater = fake
+
+    res = _run(plugin.theater_set_cast(enabled=True, character_id=" character_2 "))
+
+    assert res.ok is True
+    assert res.value == {
+        "supported": True, "changed": True, "enabled": True, "character_id": "character_2",
+    }
+    assert fake.cast_writes == [(True, "character_2")]
+
+
+def test_theater_set_cast_refuses_enabling_without_a_character() -> None:
+    """宿主允许「开关打开但没选角色」，插件不写这种中间态，直接要求先选角色。"""
+    plugin = _make_plugin()
+    _run(plugin.on_startup())
+    fake = FakeTheater()
+    plugin._theater = fake
+
+    res = _run(plugin.theater_set_cast(enabled=True, character_id="   "))
+
+    assert res.ok is False
+    assert "先选一个已安装角色" in str(res.error)
+    assert fake.cast_writes == []
+
+
+def test_theater_set_cast_closing_sends_no_character() -> None:
+    """关闭登台时按宿主语义清空所选角色，即使调用方仍传了 id。"""
+    plugin = _make_plugin()
+    _run(plugin.on_startup())
+    fake = FakeTheater()
+    plugin._theater = fake
+
+    res = _run(plugin.theater_set_cast(enabled=False, character_id="character_2"))
+
+    assert res.ok is True
+    assert res.value["enabled"] is False
+    assert res.value["character_id"] == ""
+    assert fake.cast_writes == [(False, "")]
+
+
+def test_theater_set_cast_reports_unsupported_on_old_host() -> None:
+    """旧版宿主没有写接口（404）时报「不支持」，不当作保存失败。"""
+    plugin = _make_plugin()
+    _run(plugin.on_startup())
+    fake = FakeTheater()
+    fake._cast_write_error = theater_client.TheaterClientError("HTTP 404：剧场请求被拒绝", 404)
+    plugin._theater = fake
+
+    res = _run(plugin.theater_set_cast(enabled=True, character_id="character_2"))
+
+    assert res.ok is True
+    assert res.value == {
+        "supported": False, "changed": False, "enabled": False, "character_id": "",
+    }
+
+
+def test_theater_set_cast_maps_write_reason() -> None:
+    """宿主拒绝写入时把 reason 翻成可操作提示；未识别 reason 原样透出。"""
+    plugin = _make_plugin()
+    _run(plugin.on_startup())
+    fake = FakeTheater()
+    fake._cast_write_result = {"ok": False, "reason": "numeric_cast_options_invalid"}
+    plugin._theater = fake
+
+    res = _run(plugin.theater_set_cast(enabled=True, character_id="character_2"))
+
+    assert res.ok is False
+    assert "候选" in str(res.error)
+
+    fake._cast_write_result = {"ok": False, "reason": "some_future_reason"}
+    raw = _run(plugin.theater_set_cast(enabled=True, character_id="character_2"))
+    assert raw.ok is False
+    assert "some_future_reason" in str(raw.error)

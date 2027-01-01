@@ -2,6 +2,22 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 风格，版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [0.2.17] - 2027-01-01
+
+### Added
+
+- **面板内应用登台设置**（`theater_set_cast`）：写宿主小剧场的「指定已安装角色登台」开关与所选角色（`POST /api/theater-numeric/cast/options`）。开启时必须带一个已安装角色，关闭时按宿主语义清空所选 id；这是插件唯一会改动的宿主剧场设置，仍不写本体记忆、不改其它配置。
+- **按角色读取剧场剧本的界面入口**：小剧场页「剧场已有剧本」卡片新增「按哪个角色读取」下拉（跟随当前角色 + 可登台角色），并把宿主返回的 `current_character` 显示为「本次按当前角色读取 / 按指定角色读取」，便于确认读的是谁的视角。
+
+### Fixed
+
+- **写入失败只有原始 reason**：`numeric_cast_options_invalid`（角色已被删除或改名）、`numeric_cast_options_save_failed`（目录不可写）、`csrf_validation_failed` 三条 reason 现在是可操作提示，未识别的 reason 仍原样透出。
+- **旧宿主写接口缺失被当成失败**：写入口遇 404 返回 `supported: false` + `changed: false`，面板提示「升级本体小剧场」，不误报为保存失败。
+
+### Docs
+
+- README / 使用指南 / 设计文档补登台角色的读与写路径，并把「插件不改宿主配置」收紧为「除剧场登台开关外不改宿主配置」。
+
 ## [0.2.16] - 2027-01-01
 
 ### Added

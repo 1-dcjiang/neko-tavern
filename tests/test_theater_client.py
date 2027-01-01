@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import io
+import json
 import urllib.error
 import urllib.parse
 
@@ -104,6 +105,32 @@ def test_cast_endpoints_are_read_only_gets() -> None:
     assert second.full_url.endswith("/api/theater-numeric/cast/options")
     assert "X-CSRF-Token" not in {key for key in first.headers}
     assert client._token is None
+
+
+def test_set_cast_options_posts_with_csrf_and_clears_id_when_disabled() -> None:
+    """写登台设置走 POST 且带 CSRF 头；关闭开关时不把所选角色发给宿主。"""
+    client = _client([
+        _TOKEN_BODY,
+        b'{"ok": true, "enabled": true, "character_id": "character_2"}',
+        b'{"ok": true, "enabled": false, "character_id": ""}',
+    ])
+    assert client.set_cast_options(True, " character_2 ") == {
+        "ok": True, "enabled": True, "character_id": "character_2",
+    }
+    client.set_cast_options(False, "character_2")
+
+    token_request, opened, closed = client._opener.requests
+    assert token_request.full_url.endswith("/api/config/page_config")
+    assert opened.get_method() == "POST"
+    assert closed.get_method() == "POST"
+    assert opened.full_url.endswith("/api/theater-numeric/cast/options")
+    # urllib 把 header 键规整成 "X-csrf-token"，按大小写无关比对取值。
+    assert ("x-csrf-token", "tok") in {(k.lower(), v) for k, v in opened.headers.items()}
+    # 两端空白在发出前被裁掉；关闭时宿主语义是「清空所选角色」，请求体里也不再带 id。
+    assert json.loads(opened.data.decode("utf-8")) == {
+        "enabled": True, "character_id": "character_2",
+    }
+    assert json.loads(closed.data.decode("utf-8")) == {"enabled": False, "character_id": ""}
 
 
 def test_list_stories_appends_encoded_character_id() -> None:

@@ -109,7 +109,9 @@ ST 卡 → v2.2 包映射：
 剧场入口（仅面板动作，不挂 `@llm_tool`）：
 
 - `send_to_theater`：按 `card_id` 取卡（留空取当前激活角色）→ 转包 → import → upsert 映射 → 持久化；面板小剧场页提供角色卡下拉选择目标。
-- `theater_stories`：合并 installed + memory 剧本摘要，反向读取既有剧本与角色身份（只读）。
+- `theater_stories`：合并 installed + memory 剧本摘要，反向读取既有剧本与角色身份（只读）；可选 `character_id` 按指定已安装角色投影，并透出宿主回传的 `current_character`。
+- `theater_cast_options`：只读登台开关、当前登台角色与可登台名单；旧宿主 404 时回 `supported: false`。
+- `theater_set_cast`：写登台开关与所选角色（`POST /cast/options`，带 CSRF）；开启必须带已安装角色，关闭按宿主语义清空 id，写前走 `_check_writable` 闸口。这是插件唯一改动的宿主剧场设置。
 - `remember_theater_summary`：把演绎后的公开关系摘要存回插件私有档案，不进本体日常记忆。
 - `import_theater_story`：按 `story_id` 定位既有剧本 → `summarize_story` → `story_to_card_fields` 映射；`theater_links` 反查命中则覆盖更新映射字段，未命中建新卡并写映射；幂等，重复导入不产生重复卡。
 - `export_card`：按 `card_id` 取卡 → `card_exporter.export_card_to_st_v2` 序列化为 `chara_card_v2` JSON，落盘到插件数据目录 `exports/` 并回传目录路径（`dir_path` / `file_name` / `file_path`）供面板经 open-path 桥接打开定位；不含会话档案与私有备注。

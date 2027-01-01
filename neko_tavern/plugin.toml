@@ -8,7 +8,7 @@ keywords = [
     "开场白", "好感度", "档案", "备注", "st", "tavern", "character", "character card", "character sheet",
     "roleplay", "persona", "lorebook", "worldbook", "world info", "quick reply", "greeting",
 ]
-version = "0.2.16"
+version = "0.2.17"
 type = "plugin"
 entry = "plugin.plugins.neko_tavern:NekoTavernPlugin"
 
@@ -59,7 +59,7 @@ max_snippets = 300
 
 # Permissions this plugin needs from the user (see docs/plugins/plugin-toml.md).
 [permissions.require."system.network:connect"]
-reason = { zh-CN = "连接小剧场后端，用于送入 / 重新送入剧本、读取剧本列表与结束摘要。", zh-TW = "連接小劇場後端，用於送入 / 重新送入劇本、讀取劇本列表與結束摘要。", en = "Connect to the theater backend to send and re-send scripts and to read the script list and ending summaries.", ja = "シアターのバックエンドに接続し、脚本の送信・再送信、脚本一覧とエンディング要約の取得を行います。", ko = "극장 백엔드에 연결하여 대본을 보내고 다시 보내며, 대본 목록과 엔딩 요약을 조회합니다.", ru = "Подключаться к серверу театра, чтобы отправлять и повторно отправлять сценарии, читать список сценариев и итоги концовок.", es = "Conectar con el backend del teatro para enviar y reenviar guiones y leer la lista de guiones y los resúmenes de finales.", pt = "Conectar ao backend do teatro para enviar e reenviar roteiros e ler a lista de roteiros e os resumos de finais." }
+reason = { zh-CN = "连接小剧场后端，用于送入 / 重新送入剧本、读取剧本列表与结束摘要，以及读写小剧场的登台角色设置。", zh-TW = "連接小劇場後端，用於送入 / 重新送入劇本、讀取劇本列表與結束摘要，以及讀寫小劇場的登台角色設定。", en = "Connect to the theater backend to send and re-send scripts, read the script list and ending summaries, and read or set the theater cast character.", ja = "シアターのバックエンドに接続し、脚本の送信・再送信、脚本一覧とエンディング要約の取得、およびシアターの登板キャラクター設定の読み書きを行います。", ko = "극장 백엔드에 연결하여 대본을 보내고 다시 보내며, 대본 목록과 엔딩 요약을 조회하고, 극장의 등장 캐릭터 설정을 읽고 씁니다.", ru = "Подключаться к серверу театра, чтобы отправлять и повторно отправлять сценарии, читать список сценариев, итоги концовок и настройку выступающего персонажа театра.", es = "Conectar con el backend del teatro para enviar y reenviar guiones y leer la lista de guiones, los resúmenes de finales y el personaje que actúa en el teatro.", pt = "Conectar ao backend do teatro para enviar e reenviar roteiros e ler a lista de roteiros, os resumos de finais e o personagem que atua no teatro." }
 
 [permissions.require."system.env:read"]
 reason = { zh-CN = "读取环境变量 NEKO_THEATER_BASE_URL，用于指定小剧场后端地址；未设置时使用默认的本机地址。", zh-TW = "讀取環境變數 NEKO_THEATER_BASE_URL，用於指定小劇場後端位址；未設定時使用預設的本機位址。", en = "Read the NEKO_THEATER_BASE_URL environment variable to locate the theater backend; the default local address is used when it is not set.", ja = "環境変数 NEKO_THEATER_BASE_URL を読み取ってシアターのバックエンドを特定します。未設定の場合は既定のローカルアドレスを使います。", ko = "환경 변수 NEKO_THEATER_BASE_URL을 읽어 극장 백엔드 주소를 확인합니다. 설정되지 않으면 기본 로컬 주소를 사용합니다.", ru = "Читать переменную окружения NEKO_THEATER_BASE_URL, чтобы найти сервер театра; если она не задана, используется локальный адрес по умолчанию.", es = "Leer la variable de entorno NEKO_THEATER_BASE_URL para localizar el backend del teatro; si no está definida, se usa la dirección local predeterminada.", pt = "Ler a variável de ambiente NEKO_THEATER_BASE_URL para localizar o backend do teatro; se não estiver definida, é usado o endereço local padrão." }

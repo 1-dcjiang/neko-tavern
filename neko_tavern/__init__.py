@@ -86,6 +86,11 @@ _THEATER_REASON_HINTS: dict[str, str] = {
     "theater_cast_character_unavailable": "所选角色已不在已安装角色列表里，请在剧场页重新选择登台角色",
     "numeric_cast_state_unavailable": "读取剧场登台开关失败，请稍后重试",
     "numeric_cast_options_unavailable": "读取剧场登台角色名单失败，请稍后重试",
+    "numeric_cast_options_invalid": (
+        "所选角色已不在可登台名单里（可能刚被删除或改名），请刷新候选后重新选择"
+    ),
+    "numeric_cast_options_save_failed": "保存登台设置失败：剧场数据目录不可写，请检查本体剧场目录权限",
+    "csrf_validation_failed": "宿主拒绝了这次写入（CSRF 校验未通过），请重试；反复失败请重载插件",
 }
 
 
@@ -1214,8 +1219,9 @@ class NekoTavernPlugin(NekoPluginBase):
         description=tr(
             "entry.theater_cast_options.description",
             default=(
-                "仅供面板调用：只读宿主小剧场的「指定已安装角色登台」开关与可登台角色名单。"
-                "开关与选择仍在剧场页设置，插件不改宿主配置与本体记忆。"
+                "仅供面板调用：读取宿主小剧场的「指定已安装角色登台」开关与可登台角色名单。"
+                "是否开启、开给哪个角色由面板里的 theater_set_cast 明确提交；"
+                "除这一项剧场设置外，插件不改宿主配置与本体记忆。"
             ),
         ),
         kind="action",
@@ -1255,6 +1261,73 @@ class NekoTavernPlugin(NekoPluginBase):
             "enabled": bool(view.get("enabled")),
             "character_id": str(view.get("character_id") or ""),
             "characters": characters,
+        })
+
+    @ui.action(
+        id="theater_set_cast",
+        label=tr("ui.theater_set_cast.label", default="应用登台设置"),
+        refresh_context=False,
+    )
+    @plugin_entry(
+        id="theater_set_cast",
+        name=tr("entry.theater_set_cast.name", default="设置剧场登台角色"),
+        description=tr(
+            "entry.theater_set_cast.description",
+            default=(
+                "仅供面板调用：写入宿主小剧场的「指定已安装角色登台」开关与所选角色。"
+                "这是插件唯一会改动的宿主剧场设置；不写本体记忆、不改其它配置。"
+            ),
+        ),
+        kind="action",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "enabled": {
+                    "type": "boolean",
+                    "description": "是否开启「指定已安装角色登台」",
+                },
+                "character_id": {
+                    "type": "string",
+                    "description": "要登台的已安装角色 id；关闭时忽略",
+                },
+            },
+            "required": ["enabled"],
+        },
+    )
+    async def theater_set_cast(self, enabled: bool = False, character_id: str = "", **_):
+        """写登台开关；关闭时由客户端对齐宿主语义（不再带所选角色）。"""
+        blocked = self._check_writable()
+        if blocked:
+            return Err(SdkError(blocked))
+        want_on = bool(enabled)
+        target = str(character_id or "").strip() if want_on else ""
+        # 宿主允许「开启但尚未选角色」，但那种中间态会让剧本读取得不到明确身份：
+        # 面板即使漏拦，这里也不写进宿主配置。
+        if want_on and not target:
+            return Err(SdkError("开启「指定已安装角色登台」前，需要先选一个已安装角色"))
+        try:
+            result = await asyncio.to_thread(self._theater.set_cast_options, want_on, target)
+        except theater_client.TheaterClientError as exc:
+            if exc.status == 404:
+                # 旧版宿主没有这条写接口：如实报「不支持」，不当作写入失败。
+                return Ok({
+                    "supported": False,
+                    "changed": False,
+                    "enabled": False,
+                    "character_id": "",
+                })
+            return Err(SdkError(_theater_failure(exc)))
+        if not isinstance(result, dict) or not result.get("ok"):
+            reason = str(result.get("reason") or "") if isinstance(result, dict) else ""
+            return Err(
+                SdkError(_THEATER_REASON_HINTS.get(reason, reason) or "剧场未确认登台设置已保存")
+            )
+        # 以宿主回执为准：关闭时宿主会把 character_id 清空，这里不沿用请求参数。
+        return Ok({
+            "supported": True,
+            "changed": True,
+            "enabled": bool(result.get("enabled")),
+            "character_id": str(result.get("character_id") or ""),
         })
 
     @ui.action(
