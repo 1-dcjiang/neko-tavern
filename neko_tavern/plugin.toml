@@ -8,7 +8,7 @@ keywords = [
     "开场白", "好感度", "档案", "备注", "st", "tavern", "character", "character card", "character sheet",
     "roleplay", "persona", "lorebook", "worldbook", "world info", "quick reply", "greeting",
 ]
-version = "0.2.17"
+version = "0.2.18"
 type = "plugin"
 entry = "plugin.plugins.neko_tavern:NekoTavernPlugin"
 

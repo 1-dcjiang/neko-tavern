@@ -339,7 +339,14 @@ class NekoTavernPlugin(NekoPluginBase):
             created = self._store.add_card(card, self._settings["max_cards"])
         except (ValueError, TypeError) as exc:
             raise StoreError(f"角色卡字段类型异常：{exc}") from exc
-        return {"card": model.brief_card(created), "meta": parsed["meta"]}
+        meta = dict(parsed["meta"])
+        # 建卡会按上限截断文本、丢弃超出的世界书条目：按落库结果如实报告，
+        # 别让「导入成功」掩盖内容变少，也别让 worldbook_entries 报截断前的条数。
+        meta["warnings"] = list(meta.get("warnings") or []) + model.import_loss_warnings(
+            parsed["card"], created
+        )
+        meta["worldbook_entries"] = len(created.get("worldbook") or [])
+        return {"card": model.brief_card(created), "meta": meta}
 
     # ── AI 入口：角色卡 ──────────────────────────────────────────────────
 
@@ -992,12 +999,10 @@ class NekoTavernPlugin(NekoPluginBase):
 
     def _theater_target_path(self, card_id: str = "") -> str:
         """推导本体小剧场直达相对路径；有对应剧本时带上 story_id，否则进选剧页。"""
-        links = self._store.theater_links()
-        link: dict[str, Any] | None = None
-        if card_id and isinstance(links.get(card_id), dict):
-            link = links[card_id]
-        elif isinstance(links.get(self._store.active_card_id()), dict):
-            link = links[self._store.active_card_id()]
+        # 一张卡可以挂多个剧本：直达链接一律用最近一次送入的那条。
+        link = self._store.theater_link(card_id) if card_id else None
+        if link is None:
+            link = self._store.theater_link(self._store.active_card_id() or "")
         # 没有对应映射时进选剧页，不回退到任意一张卡的剧本，避免跳错角色剧情。
         story_id = str((link or {}).get("story_id") or "").strip()
         return f"/theater?story_id={story_id}" if story_id else "/theater"
@@ -1006,18 +1011,19 @@ class NekoTavernPlugin(NekoPluginBase):
         """剧场页面绝对地址（剧场后端与插件管理窗口不同源，必须用绝对地址）。"""
         return self._theater.base_url + self._theater_target_path(card_id)
 
-    async def _drop_stale_theater_link(self, card_id: str) -> None:
+    async def _drop_stale_theater_link(self, card_id: str, story_id: str = "") -> None:
         """送入失败后清掉指向已失效剧本的映射并尽量落盘。
 
+        只清 ``story_id`` 这一条：同一张卡挂着的其它剧本仍然有效，不能一起清掉。
         写盘失败只记日志、不向上抛：调用方本来就要返回导入失败的原始错误。
         ``_persist`` 失败时会把内存回滚到上一次落盘的快照（映射随之复活），所以这里在
         回滚后的内存上再清一次，保证清理在下一次成功写盘时一并生效，而不是悄悄复活。
         """
-        self._store.clear_theater_link(card_id)
+        self._store.clear_theater_link(card_id, story_id)
         try:
             await self._persist()
         except StoreError as exc:
-            self._store.clear_theater_link(card_id)
+            self._store.clear_theater_link(card_id, story_id)
             self.logger.warning("清理剧场映射后写盘失败，将在下次成功写盘时生效：%s", exc)
         self._register_theater_action()
 
@@ -1122,7 +1128,7 @@ class NekoTavernPlugin(NekoPluginBase):
                 # 竞态 / 状态漂移：后端实际已存在，回读一次复用，不当作失败。
                 if "numeric_story_exists" not in str(exc):
                     # 旧剧本已删、新剧本导入失败：清掉指向已删剧本的陈旧映射，避免直达链接落空。
-                    await self._drop_stale_theater_link(card["id"])
+                    await self._drop_stale_theater_link(card["id"], story_id)
                     return Err(SdkError(str(exc)))
                 try:
                     existing = await asyncio.to_thread(self._theater.list_stories)
@@ -1130,12 +1136,12 @@ class NekoTavernPlugin(NekoPluginBase):
                 except theater_client.TheaterClientError:
                     story = None
                 if story is None:
-                    await self._drop_stale_theater_link(card["id"])
+                    await self._drop_stale_theater_link(card["id"], story_id)
                     return Err(SdkError(str(exc)))
                 reused = True
             else:
                 if not isinstance(result, dict) or not result.get("ok"):
-                    await self._drop_stale_theater_link(card["id"])
+                    await self._drop_stale_theater_link(card["id"], story_id)
                     reason = result.get("reason") if isinstance(result, dict) else "剧场返回体异常"
                     return Err(SdkError(f"导入小剧场失败：{reason or '未知错误'}"))
                 package_info = result.get("package")
@@ -1198,14 +1204,18 @@ class NekoTavernPlugin(NekoPluginBase):
                 by_id[summary["story_id"]] = summary
         char_a = installed.get("character_id") if isinstance(installed, dict) else None
         char_b = memory.get("character_id") if isinstance(memory, dict) else None
+        # 旧宿主（#5010 之前）没有这两个字段：如实透出 null。把「缺字段」伪造成 False
+        # 会让面板显示「按指定角色读取」——面板反过来据此拼读名单的 character_id。
+        current_character = installed.get("current_character") if isinstance(installed, dict) else None
+        memory_available = memory.get("memory_available") if isinstance(memory, dict) else None
         return Ok({
             "stories": list(by_id.values()),
             "character_id": str(char_a or char_b or ""),
             # 宿主合入 #5010 后在同一返回体里标明「是否走的当前角色路径」：
             # 原样透出，面板据此区分「跟随当前角色」与「按指定角色读取」。
-            "current_character": bool(
-                installed.get("current_character") if isinstance(installed, dict) else False
-            ),
+            "current_character": current_character if isinstance(current_character, bool) else None,
+            # 记忆库不可用时宿主置 memory_available=false：透出后面板提示记忆摘要缺失。
+            "memory_available": memory_available if isinstance(memory_available, bool) else None,
         })
 
     @ui.action(
@@ -1401,8 +1411,11 @@ class NekoTavernPlugin(NekoPluginBase):
         # 是用户自己写的那张原卡，覆盖会把描述、性格、场景换成剧本的截断版本且无法撤销。
         existing: dict[str, Any] | None = None
         kept_card: dict[str, Any] | None = None
-        for card_id, link in self._store.theater_links().items():
+        for link in self._store.iter_theater_links():
             if link.get("story_id") != story_id:
+                continue
+            card_id = str(link.get("card_id") or "")
+            if not card_id:
                 continue
             try:
                 linked = self._store.get_card(card_id)
@@ -1557,7 +1570,7 @@ class NekoTavernPlugin(NekoPluginBase):
             "cards": [model.brief_card(c) for c in self._store.list_cards()],
             "active": self._store.active_card(),
             "snippets": self._store.list_snippets(),
-            "theater_links": self._store.theater_links(),
+            "theater_links": self._store.iter_theater_links(),
             "theater_url": self._theater_page_url(),
             "status": {"ready": self._ready, "enabled": self._settings.get("enabled", True)},
         }

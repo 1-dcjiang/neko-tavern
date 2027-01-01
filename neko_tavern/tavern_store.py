@@ -125,18 +125,27 @@ class TavernStore:
         # 剧场映射：只保留挂在现存卡片上、且值为合法对象（含 story_id）的条目。
         # 值若是字符串等脏数据，面板上下文每次刷新都会在 .get("story_id") 处崩溃，整个面板不可用。
         raw_links = data.get("theater_links")
-        links: dict[str, dict[str, Any]] = {}
+        # 一张卡可以先后挂多个剧本（导入后再送入别的剧本不该顶掉旧映射）：
+        # 值统一收成「映射列表」，旧的单条 dict 就地迁移成单元素列表，重复 story_id 去重。
+        links: dict[str, list[dict[str, Any]]] = {}
         for key, value in (raw_links.items() if isinstance(raw_links, dict) else []):
-            story_id = str(value.get("story_id") or "").strip() if isinstance(value, dict) else ""
-            if key in valid_ids and story_id:
-                raw_ts = value.get("updated_at")
-                links[key] = {
+            kept: list[dict[str, Any]] = []
+            seen_stories: set[str] = set()
+            for row in (value if isinstance(value, list) else [value]):
+                story_id = str(row.get("story_id") or "").strip() if isinstance(row, dict) else ""
+                if key not in valid_ids or not story_id or story_id in seen_stories:
+                    continue
+                seen_stories.add(story_id)
+                raw_ts = row.get("updated_at")
+                kept.append({
                     "card_id": key,
                     "story_id": story_id,
-                    "title": str(value.get("title") or "").strip(),
+                    "title": str(row.get("title") or "").strip(),
                     "updated_at": raw_ts if isinstance(raw_ts, int) and not isinstance(raw_ts, bool)
                     else model.now_ts(),
-                }
+                })
+            if kept:
+                links[key] = kept
         state["theater_links"] = links
         return state
 
@@ -264,23 +273,60 @@ class TavernStore:
 
     # ── 剧场映射 ──────────────────────────────────────────────────────────
 
-    def theater_links(self) -> dict[str, dict[str, Any]]:
-        return dict(self._d.get("theater_links") or {})
+    def theater_links(self) -> dict[str, list[dict[str, Any]]]:
+        """卡片 id → 该卡挂过的剧本映射列表（按送入先后排列，最后一条是最近送入的）。"""
+        return {
+            card_id: [dict(row) for row in rows]
+            for card_id, rows in (self._d.get("theater_links") or {}).items()
+            if isinstance(rows, list) and rows
+        }
+
+    def iter_theater_links(self) -> list[dict[str, Any]]:
+        """扁平化全部映射（每条都带 card_id），供反导入按 story_id 反查。"""
+        rows: list[dict[str, Any]] = []
+        for card_id, links in self.theater_links().items():
+            for link in links:
+                link["card_id"] = card_id
+                rows.append(link)
+        return rows
 
     def theater_link(self, card_id: str) -> dict[str, Any] | None:
-        return (self._d.get("theater_links") or {}).get(card_id)
+        """该卡最近一次送入的剧本映射；面板直达链接与导入回显都用它。"""
+        links = (self._d.get("theater_links") or {}).get(card_id) or []
+        return dict(links[-1]) if isinstance(links, list) and links else None
 
-    def clear_theater_link(self, card_id: str) -> None:
-        """删除指定卡片的剧场映射（剧本包由后端独立保管，此处只清插件侧映射）。"""
-        (self._d.get("theater_links") or {}).pop(card_id, None)
+    def clear_theater_link(self, card_id: str, story_id: str = "") -> None:
+        """清剧场映射：给了 story_id 只删这条，否则删该卡全部映射。
+
+        剧本包由后端独立保管，这里只清插件侧映射。
+        """
+        links = self._d.get("theater_links") or {}
+        if not story_id:
+            links.pop(card_id, None)
+            return
+        kept = [row for row in (links.get(card_id) or []) if row.get("story_id") != story_id]
+        if kept:
+            links[card_id] = kept
+        else:
+            links.pop(card_id, None)
 
     def upsert_theater_link(self, card_id: str, story_id: str, title: str) -> dict[str, Any]:
+        """按 story_id 追加或刷新映射，不顶掉该卡之前的其它剧本。"""
         links = self._d.setdefault("theater_links", {})
+        rows = links.get(card_id)
+        if not isinstance(rows, list):
+            rows = []
         link = {
             "card_id": card_id,
             "story_id": story_id,
             "title": title,
             "updated_at": model.now_ts(),
         }
-        links[card_id] = link
+        for index, row in enumerate(rows):
+            if row.get("story_id") == story_id:
+                rows[index] = link
+                break
+        else:
+            rows.append(link)
+        links[card_id] = rows
         return link

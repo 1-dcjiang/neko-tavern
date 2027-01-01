@@ -11,7 +11,6 @@ import {
   Textarea,
   Select,
   StatCard,
-  ActionButton,
   Field,
   Alert,
   Inline,
@@ -75,7 +74,7 @@ type State = {
   cards: Brief[]
   active: Card | null
   snippets: Snippet[]
-  theater_links: Record<string, { card_id: string; story_id: string; title: string; updated_at: number }>
+  theater_links: { card_id: string; story_id: string; title: string; updated_at: number }[]
   theater_url: string
   status: { ready: boolean; enabled: boolean }
 }
@@ -204,6 +203,52 @@ export default function Panel(props: PluginSurfaceProps<State>) {
     return found ? retryAction(found) : undefined
   }
 
+  // 宿主 ActionButton 只直连 api.call，不经过 callAction 的「未就绪退避重试」：插件刚加载
+  // 的数秒里删除 / 保存 / 送入都会 404 且无法原地重试。这里统一自绘动作按钮，一律走 callAction，
+  // 并把失败原因显示在按钮下方，用户可以再点一次（不用重载面板）。
+  const [btnBusy, setBtnBusy] = useLocalState("btn_busy", () => "")
+  const [btnError, setBtnError] = useLocalState("btn_err", () => ({ slot: "", msg: "" }))
+  const actionBtn = (
+    slot: string,
+    action: HostedAction | undefined,
+    values: Record<string, unknown>,
+    label: string,
+    opts: { tone?: string; onResult?: (res: any) => void } = {},
+  ) => {
+    const busy = btnBusy === slot
+    const run = async () => {
+      if (busy) return
+      setBtnBusy(slot)
+      setBtnError(() => ({ slot: "", msg: "" }))
+      try {
+        const res = await callAction(action?.id ?? slot, values)
+        opts.onResult?.(res)
+      } catch (err) {
+        setBtnError(() => ({
+          slot,
+          msg: String((err as Error)?.message ?? err) || "调用失败，请再点一次",
+        }))
+      } finally {
+        setBtnBusy("")
+      }
+    }
+    return (
+      <span style={{ display: "inline-flex", flexDirection: "column", gap: 4 }}>
+        <button
+          type="button"
+          disabled={busy}
+          style={opts.tone === "primary" ? primaryBtn : secondaryBtn}
+          onClick={run}
+        >
+          {busy ? "处理中…" : label}
+        </button>
+        {btnError.slot === slot && btnError.msg ? (
+          <Text color="secondary">{btnError.msg}</Text>
+        ) : null}
+      </span>
+    )
+  }
+
   const [tab, setTab] = useLocalState("tab", () => "cards")
 
   const active = state.active
@@ -306,7 +351,16 @@ export default function Panel(props: PluginSurfaceProps<State>) {
   const [castGuideMsg, setCastGuideMsg] = useLocalState("th_cast_guide_msg", () => "")
   // 剧场剧本按哪个角色读取：空串表示跟随当前角色
   const [theaterReadCharacter, setTheaterReadCharacter] = useLocalState("th_read_char", () => "")
-  const [theaterReadCurrent, setTheaterReadCurrent] = useLocalState("th_read_current", () => true)
+  // 这次读取用的是「跟随当前角色」还是「指定角色」；null 表示宿主返回体没标注（旧宿主）
+  const [theaterReadCurrent, setTheaterReadCurrent] = useLocalState(
+    "th_read_current",
+    () => true as boolean | null,
+  )
+  // 宿主记忆库是否可用（memory_available）：false 时读不到记忆摘要，面板要说清楚
+  const [theaterMemoryAvailable, setTheaterMemoryAvailable] = useLocalState(
+    "th_mem_avail",
+    () => true as boolean | null,
+  )
   // 上次读取剧本时实际用的角色 id：回显「按指定角色读取」用它，而不是下拉框的当前值
   const [theaterReadUsed, setTheaterReadUsed] = useLocalState("th_read_used", () => "")
   // 面板主动切卡（设为当前 / 删除当前卡）时丢弃旧卡草稿：草稿绑定的 cardId 置空，
@@ -393,8 +447,12 @@ export default function Panel(props: PluginSurfaceProps<State>) {
       const result = res?.result ?? res?.value ?? res
       const stories = result?.stories ?? res?.stories ?? []
       setTheaterStories(Array.isArray(stories) ? stories : [])
-      // 宿主在新返回体里标明这次是否走的「当前角色」路径；缺字段时按当前角色处理。
-      setTheaterReadCurrent(result?.current_character !== false)
+      // 宿主在新返回体里标明这次是否走的「当前角色」路径；旧宿主没有该字段时记 null（未标注），
+      // 不要伪造成「按当前角色」，否则面板会把「缺字段」显示成确定结论。
+      const currentFlag = result?.current_character
+      setTheaterReadCurrent(currentFlag === true ? true : currentFlag === false ? false : null)
+      const memoryFlag = result?.memory_available
+      setTheaterMemoryAvailable(memoryFlag === false ? false : memoryFlag === true ? true : null)
       setTheaterReadUsed(readValue)
     } catch (err) {
       setTheaterMsg(err instanceof Error ? err.message : "读取剧场剧本失败")
@@ -565,28 +623,32 @@ export default function Panel(props: PluginSurfaceProps<State>) {
                       {(c.tags ?? []).join(", ") || "无标签"} · 备注 {c.note_count} · 世界书 {c.worldbook_count}
                     </Text>
                     <Inline gap={2} wrap>
-                      <ActionButton
-                        action={activateCard ?? fallbackAction("activate_card_ui")}
-                        values={{ card_id: c.id }}
-                        // 只在当前角色真的变化时丢弃草稿；重复点「当前角色」不动未保存内容
-                        onResult={() => {
-                          if (c.id !== state.active_card_id) resetSessionDrafts()
-                        }}
-                      >
-                        {state.active_card_id === c.id ? "当前角色" : "设为当前"}
-                      </ActionButton>
-                      <ActionButton
-                        action={deleteCard ?? fallbackAction("delete_card_ui")}
-                        values={{ card_id: c.id, confirmed: true }}
-                        onResult={() => {
-                          // 删掉的正是表单正在编辑的卡：清空表单，否则「保存修改」会报角色卡不存在。
-                          if (loadedFor === c.id) clearForm()
-                          // 删掉当前角色会自动切到别的卡：会话档案草稿随之丢弃，避免切回时复活
-                          if (c.id === state.active_card_id) resetSessionDrafts()
-                        }}
-                      >
-                        删除
-                      </ActionButton>
+                      {actionBtn(
+                        "cards.activate",
+                        activateCard ?? fallbackAction("activate_card_ui"),
+                        { card_id: c.id },
+                        state.active_card_id === c.id ? "当前角色" : "设为当前",
+                        {
+                          // 只在当前角色真的变化时丢弃草稿；重复点「当前角色」不动未保存内容
+                          onResult: () => {
+                            if (c.id !== state.active_card_id) resetSessionDrafts()
+                          },
+                        },
+                      )}
+                      {actionBtn(
+                        "cards.delete",
+                        deleteCard ?? fallbackAction("delete_card_ui"),
+                        { card_id: c.id, confirmed: true },
+                        "删除",
+                        {
+                          onResult: () => {
+                            // 删掉的正是表单正在编辑的卡：清空表单，否则「保存修改」会报角色卡不存在。
+                            if (loadedFor === c.id) clearForm()
+                            // 删掉当前角色会自动切到别的卡：会话档案草稿随之丢弃，避免切回时复活
+                            if (c.id === state.active_card_id) resetSessionDrafts()
+                          },
+                        },
+                      )}
                       <button
                         type="button"
                         style={secondaryBtn}
@@ -648,37 +710,37 @@ export default function Panel(props: PluginSurfaceProps<State>) {
               <Field label="标签（逗号分隔）">
                 <Input value={tagsText} onChange={(v: string) => setTagsText(v)} />
               </Field>
-              <ActionButton
-                action={saveCard ?? fallbackAction("save_card")}
-                values={cardPayload}
-                tone="primary"
-                onResult={(res: any) => {
-                  const c = res?.result?.card ?? res?.value?.card ?? res?.card
-                  if (c?.id) {
-                    // 用后端落库值回填表单：超长文本被截断 / 标签被清洗后，表单与存档保持一致，
-                    // 避免表单残留未落库的内容、再次保存时又被当作"修改"。
-                    setLoadedFor(c.id)
-                    if (c.name) setName(c.name)
-                    if (typeof c.description === "string") setDescription(c.description)
-                    if (typeof c.personality === "string") setPersonality(c.personality)
-                    if (typeof c.scenario === "string") setScenario(c.scenario)
-                    if (typeof c.first_mes === "string") setFirstMes(c.first_mes)
-                    if (typeof c.mes_example === "string") setMesExample(c.mes_example)
-                    if (typeof c.system_prompt === "string") setSystemPrompt(c.system_prompt)
-                    if (Array.isArray(c.tags)) setTagsText(c.tags.join(", "))
-                  }
-                }}
-              >
-                {loadedFor ? "保存修改" : "新建并设为当前角色"}
-              </ActionButton>
-              {loadedFor && (
-                <ActionButton
-                  action={deleteCard ?? fallbackAction("delete_card_ui")}
-                  values={{ card_id: loadedFor, confirmed: true }}
-                  onResult={() => clearForm()}
-                >
-                  删除这张卡
-                </ActionButton>
+              {actionBtn(
+                "form.save",
+                saveCard ?? fallbackAction("save_card"),
+                cardPayload,
+                loadedFor ? "保存修改" : "新建并设为当前角色",
+                {
+                  tone: "primary",
+                  onResult: (res: any) => {
+                    const c = res?.result?.card ?? res?.value?.card ?? res?.card
+                    if (c?.id) {
+                      // 用后端落库值回填表单：超长文本被截断 / 标签被清洗后，表单与存档保持一致，
+                      // 避免表单残留未落库的内容、再次保存时又被当作"修改"。
+                      setLoadedFor(c.id)
+                      if (c.name) setName(c.name)
+                      if (typeof c.description === "string") setDescription(c.description)
+                      if (typeof c.personality === "string") setPersonality(c.personality)
+                      if (typeof c.scenario === "string") setScenario(c.scenario)
+                      if (typeof c.first_mes === "string") setFirstMes(c.first_mes)
+                      if (typeof c.mes_example === "string") setMesExample(c.mes_example)
+                      if (typeof c.system_prompt === "string") setSystemPrompt(c.system_prompt)
+                      if (Array.isArray(c.tags)) setTagsText(c.tags.join(", "))
+                    }
+                  },
+                },
+              )}
+              {loadedFor && actionBtn(
+                "form.delete",
+                deleteCard ?? fallbackAction("delete_card_ui"),
+                { card_id: loadedFor, confirmed: true },
+                "删除这张卡",
+                { onResult: () => clearForm() },
               )}
               <Divider />
               <Field label="导入酒馆卡：粘贴 JSON 文本">
@@ -687,12 +749,12 @@ export default function Panel(props: PluginSurfaceProps<State>) {
               <Field label="或填写 .json / .png 文件的绝对路径">
                 <Input value={importPath} onChange={(v: string) => setImportPath(v)} />
               </Field>
-              <ActionButton
-                action={importCard ?? fallbackAction("import_card")}
-                values={{ card_json: importJson, file_path: importPath }}
-              >
-                导入酒馆卡（自动设为当前角色）
-              </ActionButton>
+              {actionBtn(
+                "form.import",
+                importCard ?? fallbackAction("import_card"),
+                { card_json: importJson, file_path: importPath },
+                "导入酒馆卡（自动设为当前角色）",
+              )}
             </Stack>
           </Card>
         </Grid>
@@ -712,22 +774,22 @@ export default function Panel(props: PluginSurfaceProps<State>) {
               <Field label="好感度（-100 ~ 100）">
                 <Input value={affectionText} onChange={(v: string) => setAffection(v)} />
               </Field>
-              <ActionButton
-                action={setAffectionAct ?? fallbackAction("set_affection_ui")}
-                values={{ value: Number(affectionText) || 0, card_id: active.id }}
-              >
-                更新好感度
-              </ActionButton>
+              {actionBtn(
+                "session.affection",
+                setAffectionAct ?? fallbackAction("set_affection_ui"),
+                { value: Number(affectionText) || 0, card_id: active.id },
+                "更新好感度",
+              )}
               <Divider />
               <Field label="档案摘要（当前关系阶段与剧情进展）">
                 <Textarea value={summary} onChange={(v: string) => setSummary(v)} />
               </Field>
-              <ActionButton
-                action={setSummaryAct ?? fallbackAction("set_summary_ui")}
-                values={{ summary, card_id: active.id }}
-              >
-                保存摘要
-              </ActionButton>
+              {actionBtn(
+                "session.summary",
+                setSummaryAct ?? fallbackAction("set_summary_ui"),
+                { summary, card_id: active.id },
+                "保存摘要",
+              )}
               <Divider />
               <Field label="备注内容">
                 <Textarea value={noteText} onChange={(v: string) => setNoteText(v)} />
@@ -735,12 +797,12 @@ export default function Panel(props: PluginSurfaceProps<State>) {
               <Field label="备注标签">
                 <Input value={noteTag} onChange={(v: string) => setNoteTag(v)} />
               </Field>
-              <ActionButton
-                action={addNote ?? fallbackAction("add_note_ui")}
-                values={{ text: noteText, tag: noteTag, card_id: active.id }}
-              >
-                加入备注
-              </ActionButton>
+              {actionBtn(
+                "session.note_add",
+                addNote ?? fallbackAction("add_note_ui"),
+                { text: noteText, tag: noteTag, card_id: active.id },
+                "加入备注",
+              )}
               {(active.session.notes ?? []).length === 0 && (
                 <Text color="muted">暂无备注。</Text>
               )}
@@ -748,12 +810,12 @@ export default function Panel(props: PluginSurfaceProps<State>) {
                 <Field key={n.id} label={n.tag || "备注"}>
                   <Stack>
                     <Text>{n.text}</Text>
-                    <ActionButton
-                      action={deleteNote ?? fallbackAction("delete_note_ui")}
-                      values={{ note_id: n.id, card_id: active.id, confirmed: true }}
-                    >
-                      删除备注
-                    </ActionButton>
+                    {actionBtn(
+                      "session.note_del",
+                      deleteNote ?? fallbackAction("delete_note_ui"),
+                      { note_id: n.id, card_id: active.id, confirmed: true },
+                      "删除备注",
+                    )}
                   </Stack>
                 </Field>
               ))}
@@ -774,17 +836,17 @@ export default function Panel(props: PluginSurfaceProps<State>) {
             <Field label="保存为全局话术（不绑定当前角色）">
               <Switch checked={snGlobal} onChange={(v: boolean) => setSnGlobal(v)} />
             </Field>
-            <ActionButton
-              action={saveSnippet ?? fallbackAction("save_snippet_ui")}
-              values={{
+            {actionBtn(
+              "snippets.save",
+              saveSnippet ?? fallbackAction("save_snippet_ui"),
+              {
                 label: snLabel,
                 snippet: snText,
                 card_id: snGlobal || !active ? "" : active.id,
-              }}
-              tone="primary"
-            >
-              保存话术
-            </ActionButton>
+              },
+              "保存话术",
+              { tone: "primary" },
+            )}
             <Divider />
             {(state.snippets ?? []).length === 0 && (
               <Text color="muted">暂无话术片段。</Text>
@@ -793,12 +855,12 @@ export default function Panel(props: PluginSurfaceProps<State>) {
               <Field key={s.id} label={`${s.label} · ${cardName(s.card_id)}`}>
                 <Stack>
                   <Text color="secondary">{s.snippet}</Text>
-                  <ActionButton
-                    action={deleteSnippet ?? fallbackAction("delete_snippet_ui")}
-                    values={{ snippet_id: s.id, confirmed: true }}
-                  >
-                    删除话术
-                  </ActionButton>
+                  {actionBtn(
+                    "snippets.delete",
+                    deleteSnippet ?? fallbackAction("delete_snippet_ui"),
+                    { snippet_id: s.id, confirmed: true },
+                    "删除话术",
+                  )}
                 </Stack>
               </Field>
             ))}
@@ -824,27 +886,31 @@ export default function Panel(props: PluginSurfaceProps<State>) {
                 <FileDownload href={state.theater_url} label="进入小剧场" tone="primary" />
               )}
               <Inline gap={2} wrap>
-                <ActionButton
-                  action={sendToTheater ?? fallbackAction("send_to_theater")}
-                  values={{ card_id: theaterTargetId }}
-                  tone="primary"
-                  onResult={() => {
-                    loadTheaterStories()
-                    loadCastOptions()
-                  }}
-                >
-                  送入小剧场
-                </ActionButton>
-                <ActionButton
-                  action={sendToTheater ?? fallbackAction("send_to_theater")}
-                  values={{ card_id: theaterTargetId, force: true, confirmed: true }}
-                  onResult={() => {
-                    loadTheaterStories()
-                    loadCastOptions()
-                  }}
-                >
-                  重新送入（同步最新设定）
-                </ActionButton>
+                {actionBtn(
+                  "theater.send",
+                  sendToTheater ?? fallbackAction("send_to_theater"),
+                  { card_id: theaterTargetId },
+                  "送入小剧场",
+                  {
+                    tone: "primary",
+                    onResult: () => {
+                      loadTheaterStories()
+                      loadCastOptions()
+                    },
+                  },
+                )}
+                {actionBtn(
+                  "theater.resend",
+                  sendToTheater ?? fallbackAction("send_to_theater"),
+                  { card_id: theaterTargetId, force: true, confirmed: true },
+                  "重新送入（同步最新设定）",
+                  {
+                    onResult: () => {
+                      loadTheaterStories()
+                      loadCastOptions()
+                    },
+                  },
+                )}
               </Inline>
               <Field label="谁登台演绎">
                 <Stack>
@@ -900,12 +966,12 @@ export default function Panel(props: PluginSurfaceProps<State>) {
                 </button>
               </Inline>
               {theaterMsg && <Alert tone="info">{theaterMsg}</Alert>}
-              {state.theater_links && Object.keys(state.theater_links).length > 0 && (
+              {state.theater_links && state.theater_links.length > 0 && (
                 <Field label="已送入的角色">
                   <Stack>
-                    {Object.values(state.theater_links).map((link) => (
-                      <Text key={link.story_id} color="muted">
-                        {link.title} · 剧本 {link.story_id}
+                    {state.theater_links.map((link) => (
+                      <Text key={`${link.card_id}:${link.story_id}`} color="muted">
+                        {cardName(link.card_id)} · {link.title || "—"} · 剧本 {link.story_id}
                       </Text>
                     ))}
                   </Stack>
@@ -955,9 +1021,16 @@ export default function Panel(props: PluginSurfaceProps<State>) {
               ))}
               {theaterStories.length > 0 && (
                 <Text color="muted">
-                  {theaterReadCurrent
-                    ? "本次按当前角色读取剧本与记忆摘要。"
-                    : `本次按指定角色读取：${castName(theaterReadUsed)}`}
+                  {theaterReadCurrent === null
+                    ? "本次读取的返回体没有标注角色口径（旧宿主）：剧本身份按当前角色投影。"
+                    : theaterReadCurrent
+                      ? "本次按当前角色读取剧本与记忆摘要。"
+                      : `本次按指定角色读取：${castName(theaterReadUsed)}`}
+                </Text>
+              )}
+              {theaterStories.length > 0 && theaterMemoryAvailable === false && (
+                <Text color="muted">
+                  宿主记忆库当前不可用（memory_available=false）：只能读到剧本包身份，记忆摘要缺失。
                 </Text>
               )}
             </Stack>
@@ -1056,20 +1129,20 @@ export default function Panel(props: PluginSurfaceProps<State>) {
               对话仍走 N.E.K.O 宿主通道；本插件只管理角色卡、档案与人设装配，不另起模型后端。
               数量上限（角色卡 / 每卡备注 / 话术）当前在配置文件 plugin.toml 的 [settings] 中调整。
             </Alert>
-            <ActionButton
-              action={saveSettings ?? fallbackAction("save_settings")}
-              values={{
+            {actionBtn(
+              "settings.save",
+              saveSettings ?? fallbackAction("save_settings"),
+              {
                 config: {
                   enabled: cfgEnabled,
                   confirm_destructive: cfgConfirm,
                   include_worldbook_in_persona: cfgWorld,
                   include_example_in_persona: cfgExample,
                 },
-              }}
-              tone="primary"
-            >
-              保存设置
-            </ActionButton>
+              },
+              "保存设置",
+              { tone: "primary" },
+            )}
           </Stack>
         </Card>
       )}

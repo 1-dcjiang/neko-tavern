@@ -1,7 +1,7 @@
 # 未完成事项与阻塞说明（待审）
 
 > **状态：待审** — 本文只陈述「哪些没做、为什么、需要什么条件」，不把任何一项标记为已通过、已豁免或可接受，也不冒充实测。
-> 对应版本：`0.2.6`（N.E.K.O 插件形态）
+> 对应版本：`0.2.18`（N.E.K.O 插件形态）
 
 ## 0. 结论先看
 
@@ -24,13 +24,14 @@
 | 编号 | 事项 | 分类 | 是否尝试过 | 结论 |
 |---|---|---|---|---|
 | U-01 | 真实 N.E.K.O 宿主加载、面板打开、入口触发、档案回读 | A 环境未跑 | 未在真机走完整会话 | 当前不可宣称通过 |
-| U-02 | `.neko-plugin` 产物打包：内部布局、`metadata.toml` sha256 口径、`plugin.meta.json` 生成 | A 工具链缺失 | 已逆向本地样本包；hash 计算范围 / 算法未核实，本地无 `neko-plugin` CLI | 打包脚本未落地，产物未验证 |
+| U-02 | `.neko-plugin` 产物打包 | 已关闭 | 发布改由 `.github/workflows/release.yml` 调上游 `plugin-market-release.yml@main` 生成包与附件，本仓不再自建打包器 | 已关闭（0.2.17 起由 CI 生成，附件为 CI 产物） |
 | U-03 | i18n 双语键一致性自动校验 | 工程缺口 | 已接入 `scripts/check_consistency.py` 并在 CI 执行 | 已关闭（0.2.1） |
 | U-04 | V3 角色卡额外字段（别名 / 资产 / 分组开场白等）映射 | 范围裁剪 | 已在导入层记入 `meta.skipped_fields` | 未映射，见 v0.2.0 路线图 |
 | U-05 | 向 N.E.K.O 官方市场提交收录 | C 外部副作用 | 未尝试 | 由仓库所有者本人处理；提交前需先解除 U-01 / U-02 |
 | U-06 | 剧场补齐层：插件进程内经面板动作真实出站 + 真实模型回合 | A 环境未跑 | 后端直连 import / 反向读取 / 清理已通过；插件进程内出站与 start→input→end 回合未在宿主内触发 | 当前不可宣称面板链路与演绎回合通过 |
 | U-07 | CI 第三方 Action 固定到 commit SHA | C 工程加固 | 当前仅用官方 Action（checkout / setup-python / action-gh-release），按 major 版本引用；固定 SHA 需联网核实各 Action commit 哈希 | 留待后续 CI 加固，本轮不引入未核实哈希 |
 | U-08 | 「改内存 + 持久化」入口的并发交错 | A 待核实 | 未核实宿主是否并发调度同一插件入口；当前按单入口串行假设，快照回滚已覆盖写盘失败 | 若证实并发，需用 `asyncio.Lock` 包住修改 + 持久化临界区，避免写盘失败回滚丢掉他人在途改动 |
+| U-09 | 面板可见行为：反导入按钮、导出入口、登台设置三个按钮的实机点击 | A 环境未跑 | 只有假 SDK 下的入口级单测与 `panel.tsx` 转译自查，未在运行中的宿主里点过按钮、未截图 | 当前不可宣称面板交互通过；需在真机按 §3 U-09 的顺序点一遍 |
 
 分类口径：**A** = 本机缺宿主 / 工具链或尚未在真机执行；**C** = 有外部副作用或不可逆，主动不做，与能力无关。
 
@@ -46,12 +47,10 @@
 - **解除条件**：一个可运行的 N.E.K.O 实例；以源码目录开发者注册或 `.neko-plugin` 产物加载本插件；一次可观察的会话。
 - **通过判据**：① 宿主日志无加载异常；② 面板可见且五标签可切换；③ 新增卡片 / 备注刷新后仍在；④ 导入卡组字段正确落库；⑤ 设置项回显新值。
 
-### U-02 `.neko-plugin` 打包口径
+### U-02 `.neko-plugin` 打包口径（已关闭）
 
-- **要核实什么**：官方构建器生成的 `manifest.toml` / `metadata.toml` / `payload/dependencies.toml` / `payload/profiles/default.toml` / `plugin.meta.json` 布局；`metadata.toml` 中 `hash` 的确切计算范围与算法；`plugin.meta.json` 是构建期生成还是宿主安装时重建。
-- **阻塞事实**：本机未安装 `neko-plugin` CLI（`Get-Command neko-plugin` 为空）；SDK 编译在 `projectneko_server.exe` 内，未暴露独立打包器。已逆向本地样本包确认目录布局，但纯文件字节拼接 / 路径+字节 / 路径+换行+字节三种排序拼接口径的 sha256 均不等于样本目标值。
-- **解除条件**：在装有官方 CLI 的环境执行 `neko-plugin build`，或从宿主 / SDK 源码确认 hash 与 meta 生成规则后再写仓库内打包脚本。
-- **当前处置**：Release 先以源码包交付；不凭猜测手搓可能被宿主拒绝的 `.neko-plugin`。
+- **处置**：自 0.2.17 起不再自建打包器。`release.yml` 直接 `uses: Project-N-E-K-O/N.E.K.O/.github/workflows/plugin-market-release.yml@main`，由上游模板生成 `.neko-plugin`、跑市场检查与 attestation，并用 `release-notes` job 把 CHANGELOG 对应段落写进 Release 说明；`v0.2.17` 的附件即该流程产物。
+- **本地限制仍在但不影响发版**：本机没有 `neko-plugin` CLI，所以本地只能做源码安装 / 开发者注册，不能手工出包；出包一律走打 tag 触发 CI。
 
 ### U-03 i18n 键一致性
 

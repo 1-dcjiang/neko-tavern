@@ -9,7 +9,7 @@ import threading
 import tomllib
 from pathlib import Path
 
-from neko_tavern import NekoTavernPlugin, card_importer, theater_client
+from neko_tavern import NekoTavernPlugin, card_importer, model, theater_client
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -892,7 +892,7 @@ def test_dashboard_context_survives_corrupt_theater_links() -> None:
     plugin = _make_plugin(store)
     _run(plugin.on_startup())
     ctx = _run(plugin.dashboard_context())
-    assert ctx["theater_links"] == {}
+    assert ctx["theater_links"] == []
     assert ctx["theater_url"] == "http://127.0.0.1:48911/theater"
 
 
@@ -1400,3 +1400,80 @@ def test_theater_set_cast_maps_write_reason() -> None:
     raw = _run(plugin.theater_set_cast(enabled=True, character_id="character_2"))
     assert raw.ok is False
     assert "some_future_reason" in str(raw.error)
+
+
+def test_theater_stories_reports_unknown_host_fields_as_null() -> None:
+    """旧宿主返回体没有 current_character / memory_available：如实透出 null，不伪造成 False。"""
+    plugin = _make_plugin()
+    _run(plugin.on_startup())
+    payload = {"ok": True, "stories": [{"story_id": "tv_a", "title": "露娜"}], "character_id": ""}
+    fake = FakeTheater(stories=[{"story_id": "tv_a", "title": "露娜"}], list_payload=payload)
+    fake.list_memory_stories = lambda character_id="": {
+        "ok": True, "stories": [], "character_id": character_id, "memory_available": False,
+    }
+    plugin._theater = fake
+
+    read = _run(plugin.theater_stories())
+    assert read.ok is True
+    assert read.value["current_character"] is None
+    assert read.value["memory_available"] is False
+
+
+def test_send_to_theater_keeps_every_story_mapping_per_card() -> None:
+    """同一张卡先后送入两个剧本：第一条映射不被顶掉，直达链接指向最新那条。"""
+    plugin = _make_plugin()
+    _run(plugin.on_startup())
+    card_id = _activate_card(plugin, "露娜")
+    story_a = f"tv_{card_id}"[:128]
+
+    plugin._theater = FakeTheater(
+        stories=[], import_package={"ok": True, "package": {"story_id": story_a, "title": "露娜"}}
+    )
+    assert _run(plugin.send_to_theater()).ok is True
+
+    plugin._theater = FakeTheater(
+        stories=[], import_package={"ok": True, "package": {"story_id": "tv_second", "title": "露娜二"}}
+    )
+    assert _run(plugin.send_to_theater()).ok is True
+
+    rows = plugin._store.theater_links()[card_id]
+    assert [row["story_id"] for row in rows] == [story_a, "tv_second"]
+    assert plugin._store.theater_link(card_id)["story_id"] == "tv_second"
+    assert plugin._theater_target_path(card_id) == "/theater?story_id=tv_second"
+
+
+def test_import_reports_truncation_and_worldbook_dropped() -> None:
+    """导入时被截断的描述与超出上限的世界书条目要如实报出，条数按真正入库数量报。"""
+    plugin = _make_plugin()
+    _run(plugin.on_startup())
+    raw = {
+        "spec": "chara_card_v2",
+        "data": {
+            "name": "露娜",
+            "description": "描" * (model.MAX_DESCRIPTION + 50),
+            "character_book": {
+                "entries": [
+                    {"keys": ["月"], "content": f"第{index}条"}
+                    for index in range(model.MAX_WORLD_ENTRIES + 5)
+                ]
+            },
+        },
+    }
+    imported = _run(plugin.import_card(card_json=json.dumps(raw, ensure_ascii=False)))
+    assert imported.ok is True
+    meta = imported.value["meta"]
+    assert meta["worldbook_entries"] == model.MAX_WORLD_ENTRIES
+    joined = " | ".join(meta["warnings"])
+    assert "描述" in joined and "已截断" in joined
+    assert "世界书原文" in joined
+
+
+def test_import_keeps_quiet_when_nothing_is_lost() -> None:
+    """原文没超限时不得报「已截断」，否则每次导入都刷假警告。"""
+    plugin = _make_plugin()
+    _run(plugin.on_startup())
+    imported = _run(plugin.import_st_card(card_json=json.dumps(V1_CARD, ensure_ascii=False)))
+    assert imported.ok is True
+    joined = " | ".join(imported.value["meta"]["warnings"])
+    assert "已截断" not in joined
+    assert "世界书原文" not in joined

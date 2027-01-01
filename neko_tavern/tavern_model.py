@@ -260,6 +260,62 @@ def make_card(fields: dict[str, Any], source: str = "local", affection: int = 0)
     return card
 
 
+# 导入保真度检查用：字段 → (上限, 是否保留换行)。与 make_card 同源，避免两处上限不一致。
+_IMPORT_TEXT_LIMITS: dict[str, tuple[int, bool]] = {
+    "name": (MAX_NAME, False),
+    "description": (MAX_DESCRIPTION, True),
+    "personality": (MAX_PERSONALITY, True),
+    "scenario": (MAX_SCENARIO, True),
+    "first_mes": (MAX_FIRST_MES, True),
+    "mes_example": (MAX_MES_EXAMPLE, True),
+    "system_prompt": (MAX_SYSTEM_PROMPT, True),
+    "post_history_instructions": (MAX_POST_HISTORY, True),
+}
+
+_IMPORT_FIELD_LABELS = {
+    "name": "角色名",
+    "description": "描述",
+    "personality": "性格",
+    "scenario": "场景",
+    "first_mes": "开场白",
+    "mes_example": "示例对话",
+    "system_prompt": "系统提示",
+    "post_history_instructions": "历史后置指令",
+}
+
+
+def import_loss_warnings(fields: dict[str, Any], card: dict[str, Any]) -> list[str]:
+    """对比导入原文与落库结果，列出被静默丢弃的内容（只报告，不改写）。
+
+    ``make_card`` 会按上限截断文本、丢弃超出的世界书条目；调用方据此把「导入成功但内容变短」
+    如实告诉用户，而不是让用户以为整份设定都在卡里。
+    """
+    f = fields or {}
+    warnings: list[str] = []
+    for key, (limit, keep_newlines) in _IMPORT_TEXT_LIMITS.items():
+        value = f.get(key)
+        if not isinstance(value, str) or not value.strip():
+            continue
+        cleaned = sanitize_text(value, 10**9, keep_newlines=keep_newlines)
+        if len(cleaned) > limit:
+            label = _IMPORT_FIELD_LABELS.get(key, key)
+            warnings.append(f"{label}原文 {len(cleaned)} 字符，超出上限 {limit} 字符，已截断保存")
+    raw_book = f.get("worldbook")
+    entries = [entry for entry in raw_book if isinstance(entry, dict)] if isinstance(raw_book, list) else []
+    if len(entries) > MAX_WORLD_ENTRIES:
+        warnings.append(
+            f"世界书原文 {len(entries)} 条，超出上限 {MAX_WORLD_ENTRIES} 条，"
+            f"已丢弃末尾 {len(entries) - MAX_WORLD_ENTRIES} 条"
+        )
+    stored_book = card.get("worldbook") if isinstance(card, dict) else None
+    if isinstance(stored_book, list) and isinstance(raw_book, list) and len(stored_book) < len(entries):
+        # 条目本身结构可用但落库后仍变少（上限之外的原因）：同样如实报数。
+        already = any("世界书原文" in item for item in warnings)
+        if not already:
+            warnings.append(f"世界书落库 {len(stored_book)} 条，原文可用条目 {len(entries)} 条")
+    return warnings
+
+
 def update_card_fields(card: dict[str, Any], fields: dict[str, Any]) -> list[str]:
     """把可编辑字段写回卡片；返回实际被更新的字段名。"""
     f = fields or {}

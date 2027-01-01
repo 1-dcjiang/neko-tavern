@@ -158,7 +158,7 @@ def test_theater_links_upsert_and_repair() -> None:
     link = store.upsert_theater_link(card["id"], "tv_x", "星野汐")
     assert link["story_id"] == "tv_x"
     assert store.theater_link(card["id"])["title"] == "星野汐"
-    links = list(store.theater_links().values())
+    links = store.theater_links()[card["id"]]
     assert links[0]["story_id"] == "tv_x"
 
     # 删除卡片时同步清理其剧场映射
@@ -294,7 +294,43 @@ def test_load_drops_corrupt_theater_links_values() -> None:
     assert store.theater_link("c1") is None
     links = store.theater_links()
     assert set(links) == {"c2"}
-    assert links["c2"]["card_id"] == "c2"
-    assert links["c2"]["story_id"] == "tv_c2"
-    assert links["c2"]["title"] == "5"
-    assert isinstance(links["c2"]["updated_at"], int)
+    assert links["c2"][0]["card_id"] == "c2"
+    assert links["c2"][0]["story_id"] == "tv_c2"
+    assert links["c2"][0]["title"] == "5"
+    assert isinstance(links["c2"][0]["updated_at"], int)
+
+
+def test_each_card_keeps_every_theater_story() -> None:
+    """一张卡先后挂两个剧本：两条映射都在，直达链接用最近送入的那条。"""
+    store = TavernStore()
+    card = store.add_card(_card("汐"), 10)
+    store.upsert_theater_link(card["id"], "tv_a", "第一篇")
+    store.upsert_theater_link(card["id"], "tv_b", "第二篇")
+    rows = store.theater_links()[card["id"]]
+    assert [row["story_id"] for row in rows] == ["tv_a", "tv_b"]
+    assert store.theater_link(card["id"])["story_id"] == "tv_b"
+
+    # 重复送入同一剧本只刷新那一条，不追加、不顶掉别的
+    store.upsert_theater_link(card["id"], "tv_a", "第一篇（改）")
+    rows = store.theater_links()[card["id"]]
+    assert [row["story_id"] for row in rows] == ["tv_a", "tv_b"]
+    assert rows[0]["title"] == "第一篇（改）"
+
+    # 只清一条时另一条仍在；不给 story_id 才整卡清空
+    store.clear_theater_link(card["id"], "tv_b")
+    assert [row["story_id"] for row in store.theater_links()[card["id"]]] == ["tv_a"]
+    store.clear_theater_link(card["id"])
+    assert store.theater_link(card["id"]) is None
+
+
+def test_legacy_single_link_migrates_to_list() -> None:
+    """旧数据里 theater_links 的值是单条 dict：读取时就地迁移成单元素列表。"""
+    store = TavernStore({
+        "active_card_id": "c1",
+        "cards": [{"id": "c1", "name": "汐"}],
+        "snippets": [],
+        "theater_links": {"c1": {"story_id": "tv_old", "title": "旧剧本"}},
+    })
+    assert [row["story_id"] for row in store.theater_links()["c1"]] == ["tv_old"]
+    assert store.iter_theater_links()[0]["card_id"] == "c1"
+    assert store.theater_link("c1")["story_id"] == "tv_old"
