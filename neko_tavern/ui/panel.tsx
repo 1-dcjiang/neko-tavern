@@ -307,6 +307,8 @@ export default function Panel(props: PluginSurfaceProps<State>) {
   // 剧场剧本按哪个角色读取：空串表示跟随当前角色
   const [theaterReadCharacter, setTheaterReadCharacter] = useLocalState("th_read_char", () => "")
   const [theaterReadCurrent, setTheaterReadCurrent] = useLocalState("th_read_current", () => true)
+  // 上次读取剧本时实际用的角色 id：回显「按指定角色读取」用它，而不是下拉框的当前值
+  const [theaterReadUsed, setTheaterReadUsed] = useLocalState("th_read_used", () => "")
   // 面板主动切卡（设为当前 / 删除当前卡）时丢弃旧卡草稿：草稿绑定的 cardId 置空，
   // 之后无论切到哪张卡都回落服务端值，避免切回原卡时旧草稿「复活」被误保存。
   const resetSessionDrafts = () => {
@@ -364,6 +366,19 @@ export default function Panel(props: PluginSurfaceProps<State>) {
   // 送入剧场的卡名，以及宿主已安装角色里的同名项：决定「卡面角色能不能本人登台」
   const theaterTargetName = (state.cards ?? []).find((c) => c.id === theaterTargetId)?.name ?? ""
   const castSameName = (castInfo?.characters ?? []).find((c) => c.name === theaterTargetName)
+  // 下拉框回显值与真实状态对齐：值不在候选里就回退。否则浏览器会把「值不在选项内」渲染成第一项、
+  // 内部状态却停在旧值——「应用」写的是没显示出来的角色，或永远提示「请先选择」。
+  const castRoster = castInfo?.characters ?? []
+  const castFallback = castRoster.some((c) => c.character_id === (castInfo?.characterId ?? ""))
+    ? (castInfo?.characterId ?? "")
+    : (castRoster[0]?.character_id ?? "")
+  const castPickValue = castRoster.some((c) => c.character_id === castPick) ? castPick : castFallback
+  // 同理：按角色读取的下拉只在「值仍是候选」时回显所选角色，否则回到「跟随当前角色」，
+  // 避免关掉登台开关后内部还留着已失效的角色 id（之后每次读取都 409，只能重载面板）。
+  const readValue =
+    theaterReadCharacter === "" || castRoster.some((c) => c.character_id === theaterReadCharacter)
+      ? theaterReadCharacter
+      : ""
 
   const loadTheaterStories = async () => {
     setTheaterMsg("")
@@ -372,7 +387,7 @@ export default function Panel(props: PluginSurfaceProps<State>) {
       return
     }
     try {
-      const res = await callAction("theater_stories", { character_id: theaterReadCharacter })
+      const res = await callAction("theater_stories", { character_id: readValue })
       // 宿主桥接回包形状：{ plugin_id, action_id, result: { stories, character_id } }；
       // 兼容旧扁平 / Ok.value 未拆包两种历史形状，逐级回退。
       const result = res?.result ?? res?.value ?? res
@@ -380,6 +395,7 @@ export default function Panel(props: PluginSurfaceProps<State>) {
       setTheaterStories(Array.isArray(stories) ? stories : [])
       // 宿主在新返回体里标明这次是否走的「当前角色」路径；缺字段时按当前角色处理。
       setTheaterReadCurrent(result?.current_character !== false)
+      setTheaterReadUsed(readValue)
     } catch (err) {
       setTheaterMsg(err instanceof Error ? err.message : "读取剧场剧本失败")
     }
@@ -412,9 +428,17 @@ export default function Panel(props: PluginSurfaceProps<State>) {
       return
     }
     try {
-      const res = await callAction("import_theater_story", { story_id: story.story_id })
-      const reused = res?.result?.reused ?? res?.reused
-      setTheaterMsg(reused ? "已更新已有角色卡。" : "已导入为新角色卡。")
+      // 与读取同源：按「上次真正用来读名单的角色」导入，否则 B 的剧本会落到当前角色上
+      // （B 的仅记忆剧本被报不存在、带占位符名字的剧本用当前角色名字建卡）。
+      const res = await callAction("import_theater_story", {
+        story_id: story.story_id,
+        character_id: theaterReadUsed,
+      })
+      const result = res?.result ?? res?.value ?? res
+      const reused = result?.reused === true
+      // 后端为避开用户自建卡而另建新卡时会回一句说明，优先显示它。
+      const note = typeof result?.note === "string" ? result.note : ""
+      setTheaterMsg(note || (reused ? "已更新已有角色卡。" : "已导入为新角色卡。"))
       await props.api.refresh()
     } catch (err) {
       setTheaterMsg(err instanceof Error ? err.message : "导入剧场剧本失败")
@@ -468,28 +492,34 @@ export default function Panel(props: PluginSurfaceProps<State>) {
   // 写入登台设置：返回一句结果文案，由调用方决定显示在哪张卡片里
   const applyCast = async (enabled: boolean, pick?: string): Promise<string> => {
     if (!castApplyAct) return "操作未注册，请重载插件后重试"
-    const target = enabled ? (pick ?? castPick) : ""
-    if (enabled && !target) return "请先选择一个要登台的角色"
+    // 开启但不带角色是宿主的合法中间态：开关关闭时名单为空，只有先写这条才能读到候选，
+    // 否则面板永远拿不到名单、也永远开不了开关（死锁）。
+    const target = enabled ? (pick ?? castPickValue) : ""
     try {
       const res = await callAction("theater_set_cast", { enabled, character_id: target })
       const result = res?.result ?? res?.value ?? res
       if (result?.supported === false) {
         return "当前宿主版本还不支持写入登台设置，升级本体小剧场后再试。"
       }
-      setCastPick(() => (enabled ? target : ""))
+      // 以宿主回执为准（关闭时宿主会把角色清空），不沿用请求参数。
+      const applied = enabled ? String(result?.character_id ?? target) : ""
+      setCastPick(() => applied)
+      if (!enabled) setTheaterReadCharacter("")
       await loadCastOptions()
       await loadTheaterStories()
-      return enabled
-        ? `已在宿主小剧场设「${castName(target)}」登台。`
-        : "已关闭「指定已安装角色登台」，剧场回到跟随当前角色。"
+      if (!enabled) return "已关闭「指定已安装角色登台」，剧场回到跟随当前角色。"
+      if (!applied) {
+        return "已开启「指定已安装角色登台」开关（暂未指定角色）：点「读取登台角色」拿到名单后再选人。"
+      }
+      return `已在宿主小剧场设「${castName(applied)}」登台。`
     } catch (err) {
       return err instanceof Error ? err.message : "写入登台设置失败"
     }
   }
 
-  const applyCastFromCard = async (enabled: boolean) => {
+  const applyCastFromCard = async (enabled: boolean, pick?: string) => {
     setCastMsg("")
-    setCastMsg(await applyCast(enabled))
+    setCastMsg(await applyCast(enabled, pick))
   }
 
   const applyCastFromGuide = async (id: string) => {
@@ -623,7 +653,7 @@ export default function Panel(props: PluginSurfaceProps<State>) {
                 values={cardPayload}
                 tone="primary"
                 onResult={(res: any) => {
-                  const c = res?.value?.card ?? res?.card
+                  const c = res?.result?.card ?? res?.value?.card ?? res?.card
                   if (c?.id) {
                     // 用后端落库值回填表单：超长文本被截断 / 标签被清洗后，表单与存档保持一致，
                     // 避免表单残留未落库的内容、再次保存时又被当作"修改"。
@@ -844,7 +874,12 @@ export default function Panel(props: PluginSurfaceProps<State>) {
                       </Inline>
                     </Stack>
                   )}
-                  {castInfo && !castSameName && (
+                  {castInfo && !castSameName && !castInfo.enabled && (
+                    <Text color="muted">
+                      「指定已安装角色登台」当前关闭，宿主此时不返回名单，所以这里还看不出有没有同名角色：先到下面「登台角色（原生剧场）」卡片开启开关、读取名单。
+                    </Text>
+                  )}
+                  {castInfo && !castSameName && castInfo.enabled && (
                     <Text color="muted">
                       宿主已安装角色里没有「{theaterTargetName || "当前角色"}」：仍按叠加设定演绎。要让本人登台，先在 N.E.K.O 里安装同名角色，再回到本页点「读取登台角色」后设置。
                     </Text>
@@ -886,11 +921,11 @@ export default function Panel(props: PluginSurfaceProps<State>) {
               </Text>
               <Field label="按哪个角色读取">
                 <Select
-                  value={theaterReadCharacter}
+                  value={readValue}
                   onChange={(v: string) => setTheaterReadCharacter(v)}
                   options={[
                     { value: "", label: "跟随当前角色" },
-                    ...(castInfo?.characters ?? []).map((c) => ({ value: c.character_id, label: c.name })),
+                    ...castRoster.map((c) => ({ value: c.character_id, label: c.name })),
                   ]}
                 />
               </Field>
@@ -922,7 +957,7 @@ export default function Panel(props: PluginSurfaceProps<State>) {
                 <Text color="muted">
                   {theaterReadCurrent
                     ? "本次按当前角色读取剧本与记忆摘要。"
-                    : `本次按指定角色读取：${castName(theaterReadCharacter)}`}
+                    : `本次按指定角色读取：${castName(theaterReadUsed)}`}
                 </Text>
               )}
             </Stack>
@@ -940,9 +975,9 @@ export default function Panel(props: PluginSurfaceProps<State>) {
               </Inline>
               <Field label="设为登台角色">
                 <Select
-                  value={castPick}
+                  value={castPickValue}
                   onChange={(v: string) => setCastPick(v)}
-                  options={(castInfo?.characters ?? []).map((c) => ({
+                  options={castRoster.map((c) => ({
                     value: c.character_id,
                     label: c.name,
                   }))}
@@ -952,6 +987,11 @@ export default function Panel(props: PluginSurfaceProps<State>) {
                 <button type="button" style={secondaryBtn} onClick={() => applyCastFromCard(true)}>
                   应用（开启登台）
                 </button>
+                {castInfo?.supported !== false && !castInfo?.enabled && (
+                  <button type="button" style={secondaryBtn} onClick={() => applyCastFromCard(true, "")}>
+                    开启开关（先不选角色）
+                  </button>
+                )}
                 <button type="button" style={secondaryBtn} onClick={() => applyCastFromCard(false)}>
                   关闭登台（跟随当前角色）
                 </button>
@@ -982,8 +1022,15 @@ export default function Panel(props: PluginSurfaceProps<State>) {
                   </Stack>
                 </Field>
               )}
-              {castInfo && castInfo.supported && castInfo.characters.length === 0 && (
-                <Text color="muted">没有其它可登台角色：宿主里至少需要安装两个角色。</Text>
+              {castInfo && castInfo.supported && !castInfo.enabled && (
+                <Text color="muted">
+                  开关关闭时宿主不返回可登台名单（这是宿主行为，不代表没装角色）：先点「开启开关（先不选角色）」，再点「读取登台角色」就能看到名单。
+                </Text>
+              )}
+              {castInfo && castInfo.supported && castInfo.enabled && castInfo.characters.length === 0 && (
+                <Text color="muted">
+                  开关已开启，但宿主里没有其它已安装角色可登台（名单不含当前角色）。
+                </Text>
               )}
             </Stack>
           </Card>

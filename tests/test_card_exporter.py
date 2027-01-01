@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from neko_tavern import card_exporter
+from neko_tavern import card_exporter, card_importer
 from neko_tavern import tavern_model as model
 
 
@@ -45,18 +45,45 @@ def test_export_top_level_spec() -> None:
     assert data["character_version"] == "1.0"
 
 
-def test_export_worldbook_to_entries_dict() -> None:
+def test_export_worldbook_entries_are_array_with_insertion_order() -> None:
+    """ST 的 convertCharacterBook 直接对 character_book.entries 调 forEach：
+    必须是数组，顺序读 insertion_order，位置读 position 的 before_char / after_char。"""
     v2 = card_exporter.export_card_to_st_v2(_card())
-    entries = v2["data"]["character_book"]["entries"]
-    assert isinstance(entries, dict)
-    assert len(entries) == 1
-    entry = next(iter(entries.values()))
+    book = v2["data"]["character_book"]
+    assert isinstance(book["entries"], list)
+    assert book["extensions"] == {}
+    assert len(book["entries"]) == 1
+    entry = book["entries"][0]
     assert entry["keys"] == ["麦茶"]
     assert entry["content"] == "麦茶总是温的。"
     assert entry["constant"] is True
-    assert entry["order"] == 1
+    assert entry["insertion_order"] == 1
     assert entry["enabled"] is True
-    assert entry["disable"] is False
+    assert entry["position"] == "before_char"
+    assert entry["extensions"] == {}
+    assert entry["secondary_keys"] == []
+    # V2 规范外的历史字段不再出现在导出体里（ST 侧按 enabled/insertion_order 读）。
+    assert "order" not in entry
+    assert "disable" not in entry
+
+
+def test_exported_entry_keeps_required_v2_fields() -> None:
+    entry = card_exporter.export_card_to_st_v2(_card())["data"]["character_book"]["entries"][0]
+    required = {"keys", "content", "extensions", "enabled", "insertion_order"}
+    assert required <= set(entry)
+    assert isinstance(entry["insertion_order"], int)
+    assert isinstance(entry["keys"], list)
+
+
+def test_export_worldbook_round_trips_through_importer() -> None:
+    """导出体必须能被自家导入器原样吃回去：数组 entries + insertion_order 回填 order。"""
+    parsed = card_importer.parse_st_card(card_exporter.export_card_to_st_v2(_card()))
+    worldbook = parsed["card"]["worldbook"]
+    assert len(worldbook) == 1
+    assert worldbook[0]["keys"] == ["麦茶"]
+    assert worldbook[0]["content"] == "麦茶总是温的。"
+    assert worldbook[0]["order"] == 1
+    assert parsed["meta"]["worldbook_entries"] == 1
 
 
 def test_export_empty_card_does_not_raise() -> None:
@@ -65,7 +92,7 @@ def test_export_empty_card_does_not_raise() -> None:
     assert data["name"] == ""
     assert data["tags"] == []
     assert data["alternate_greetings"] == []
-    assert data["character_book"] == {"entries": {}}
+    assert data["character_book"] == {"entries": [], "extensions": {}}
 
 
 def test_export_unknown_fields_are_dropped() -> None:

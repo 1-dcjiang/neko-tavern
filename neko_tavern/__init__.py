@@ -1301,10 +1301,10 @@ class NekoTavernPlugin(NekoPluginBase):
             return Err(SdkError(blocked))
         want_on = bool(enabled)
         target = str(character_id or "").strip() if want_on else ""
-        # 宿主允许「开启但尚未选角色」，但那种中间态会让剧本读取得不到明确身份：
-        # 面板即使漏拦，这里也不写进宿主配置。
-        if want_on and not target:
-            return Err(SdkError("开启「指定已安装角色登台」前，需要先选一个已安装角色"))
+        # 宿主允许且需要「开启但尚未选角色」这条中间态：开关关闭时
+        # GET /cast/options 返回的 characters 恒为空（宿主不读名单）。若这里坚持
+        # “开启必须带角色”，面板就永远拿不到候选、也永远开不了开关（死锁）。
+        # 这里照宿主语义写入，由面板开启后再读名单选人。
         try:
             result = await asyncio.to_thread(self._theater.set_cast_options, want_on, target)
         except theater_client.TheaterClientError as exc:
@@ -1342,7 +1342,8 @@ class NekoTavernPlugin(NekoPluginBase):
             "entry.import_theater_story.description",
             default=(
                 "仅供面板调用：把原生小剧场里的既有剧本反向导入为插件角色卡；"
-                "按 story_id 幂等，重复导入覆盖更新已有卡，不产生重复卡。"
+                "按 story_id 幂等，只覆盖本插件由剧场导入生成的卡（source=theater_import），"
+                "用户自建卡与仅剩记忆摘要的剧本一律不覆盖。"
             ),
         ),
         kind="action",
@@ -1350,22 +1351,30 @@ class NekoTavernPlugin(NekoPluginBase):
             "type": "object",
             "properties": {
                 "story_id": {"type": "string", "description": "剧场剧本 story_id"},
+                "character_id": {
+                    "type": "string",
+                    "description": "按哪个已安装角色的身份读剧本，留空取当前角色",
+                },
             },
             "required": ["story_id"],
         },
     )
-    async def import_theater_story(self, story_id: str = "", **_):
+    async def import_theater_story(self, story_id: str = "", character_id: str = "", **_):
         blocked = self._check_writable()
         if blocked:
             return Err(SdkError(blocked))
         invalid = self._require_id(story_id, "story_id")
         if invalid:
             return Err(SdkError(invalid))
+        # 按哪个角色的身份读：与 theater_stories 一致，留空是「跟随当前角色」。
+        # 漏传会在「按角色 B 读出的剧本」上落回当前角色：B 的仅记忆剧本被报不存在、
+        # 带占位符名字的剧本会用当前角色的名字建卡。
+        target_character = str(character_id or "").strip()
         try:
-            installed = await asyncio.to_thread(self._theater.list_stories)
-            memory = await asyncio.to_thread(self._theater.list_memory_stories)
+            installed = await asyncio.to_thread(self._theater.list_stories, target_character)
+            memory = await asyncio.to_thread(self._theater.list_memory_stories, target_character)
         except theater_client.TheaterClientError as exc:
-            return Err(SdkError(str(exc)))
+            return Err(SdkError(_theater_failure(exc)))
 
         target_row: dict[str, Any] | None = None
         for row in _story_rows(installed) + _story_rows(memory):
@@ -1379,18 +1388,34 @@ class NekoTavernPlugin(NekoPluginBase):
         fields = theater_pack.story_to_card_fields(summary)
         if not str(fields.get("name") or "").strip():
             return Err(SdkError("该剧本缺少标题，无法生成角色卡"))
+        if summary.get("memory_only"):
+            # 剧本包已删、只剩记忆摘要时身份字段全为空：照原样覆盖会把描述 /
+            # 性格 / 场景写成空串（name 是唯一有防空保护的字段）。这类剧本一律不落卡。
+            return Err(SdkError(
+                "该剧本只剩记忆摘要（剧本包未安装），没有可还原的身份设定，"
+                "不写空字段覆盖角色卡；如需保留演绎记录，请用「保存关系摘要」。"
+            ))
 
-        # 幂等：按 story_id 复用已有卡，重复导入覆盖映射字段。
+        # 幂等：按 story_id 复用「本插件由剧场导入生成的卡」，重复导入覆盖映射字段。
+        # 只覆盖 source == theater_import 的卡：送入与反导入共用 theater_links，命中的往往
+        # 是用户自己写的那张原卡，覆盖会把描述、性格、场景换成剧本的截断版本且无法撤销。
         existing: dict[str, Any] | None = None
+        kept_card: dict[str, Any] | None = None
         for card_id, link in self._store.theater_links().items():
-            if link.get("story_id") == story_id:
-                try:
-                    existing = self._store.get_card(card_id)
-                except StoreError:
-                    existing = None
+            if link.get("story_id") != story_id:
+                continue
+            try:
+                linked = self._store.get_card(card_id)
+            except StoreError:
+                continue
+            if str(linked.get("source") or "") == "theater_import":
+                existing = linked
                 break
+            if kept_card is None:
+                kept_card = linked
 
         reused = existing is not None
+        note = ""
         try:
             if reused:
                 # 覆盖更新只刷新身份文本与创作者；保留已有标签，避免把用户手动加的标签重置为来源标记。
@@ -1400,10 +1425,21 @@ class NekoTavernPlugin(NekoPluginBase):
                 card = model.make_card(fields, source="theater_import")
                 card = self._store.add_card(card, self._settings["max_cards"])
                 self._store.upsert_theater_link(card["id"], story_id, summary.get("title") or "")
+                if kept_card is not None:
+                    note = (
+                        f"角色卡「{kept_card.get('name') or kept_card['id']}」不是剧场导入生成的卡，"
+                        "已保持原样不动，本次另建了一张新卡。"
+                    )
             await self._persist()
         except StoreError as exc:
             return Err(SdkError(str(exc)))
-        return Ok({"card_id": card["id"], "brief": model.brief_card(card), "reused": reused})
+        self._register_theater_action()
+        return Ok({
+            "card_id": card["id"],
+            "brief": model.brief_card(card),
+            "reused": reused,
+            "note": note,
+        })
 
     @ui.action(
         id="export_card",

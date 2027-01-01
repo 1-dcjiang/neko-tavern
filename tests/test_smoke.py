@@ -1113,6 +1113,64 @@ def test_import_theater_story_creates_and_updates_idempotently() -> None:
     assert plugin._store.get_card(card["id"])["tags"] == ["猫", "剧场导入"]
 
 
+def test_import_theater_story_keeps_user_card_and_creates_a_new_one() -> None:
+    """送入与反导入共用 theater_links：命中的用户自建卡不能被剧本的截断字段覆盖。"""
+    plugin = _make_plugin()
+    _run(plugin.on_startup())
+    plugin._theater = FakeTheater(stories=[_THEATER_ROW])
+    created = _run(plugin.create_card(name="星野汐", description="我自己写的完整设定", personality="手写性格"))
+    user_id = created.value["card"]["id"]
+    plugin._store.upsert_theater_link(user_id, "tv_f64ea1b30d56455f", "星野汐")
+
+    res = _run(plugin.import_theater_story(story_id="tv_f64ea1b30d56455f"))
+
+    assert res.ok is True
+    assert res.value["reused"] is False
+    assert res.value["card_id"] != user_id
+    assert "保持原样" in res.value["note"]
+    original = plugin._store.get_card(user_id)
+    assert original["name"] == "星野汐"
+    assert original["description"] == "我自己写的完整设定"
+    assert original["personality"] == "手写性格"
+    assert original["source"] == "local"
+    # 另建的新卡接管映射，重复导入只覆盖它
+    new_card = plugin._store.get_card(res.value["card_id"])
+    assert new_card["source"] == "theater_import"
+    assert plugin._store.theater_link(new_card["id"])["story_id"] == "tv_f64ea1b30d56455f"
+    again = _run(plugin.import_theater_story(story_id="tv_f64ea1b30d56455f"))
+    assert again.ok is True
+    assert again.value["reused"] is True
+    assert again.value["card_id"] == new_card["id"]
+    assert plugin._store.get_card(user_id)["description"] == "我自己写的完整设定"
+
+
+def test_import_theater_story_refuses_memory_only_story() -> None:
+    """只剩记忆摘要的剧本身份字段全为空：不能把描述 / 性格 / 场景写成空串。"""
+    plugin = _make_plugin()
+    _run(plugin.on_startup())
+    plugin._theater = FakeTheater(stories=[dict(_THEATER_ROW, memory_only=True, intro={})])
+
+    res = _run(plugin.import_theater_story(story_id="tv_f64ea1b30d56455f"))
+
+    assert res.ok is False
+    assert "记忆摘要" in str(res.error)
+    assert plugin._store.list_cards() == []
+
+
+def test_import_theater_story_reads_with_requested_character() -> None:
+    """按角色 B 读出的剧本，导入时也要按 B 查，否则会落到当前角色上。"""
+    plugin = _make_plugin()
+    _run(plugin.on_startup())
+    fake = FakeTheater(stories=[_THEATER_ROW])
+    plugin._theater = fake
+
+    res = _run(plugin.import_theater_story(story_id="tv_f64ea1b30d56455f", character_id=" character_2 "))
+
+    assert res.ok is True
+    assert fake.story_reads == ["character_2"]
+    assert fake.memory_reads == ["character_2"]
+
+
 def test_import_theater_story_missing_row_errors() -> None:
     plugin = _make_plugin()
     _run(plugin.on_startup())
@@ -1279,8 +1337,8 @@ def test_theater_set_cast_writes_switch_and_selected_character() -> None:
     assert fake.cast_writes == [(True, "character_2")]
 
 
-def test_theater_set_cast_refuses_enabling_without_a_character() -> None:
-    """宿主允许「开关打开但没选角色」，插件不写这种中间态，直接要求先选角色。"""
+def test_theater_set_cast_enables_without_character_for_empty_roster() -> None:
+    """开关关闭时宿主返回的名单恒为空：必须允许「开启但不带角色」，否则面板永远开不了开关。"""
     plugin = _make_plugin()
     _run(plugin.on_startup())
     fake = FakeTheater()
@@ -1288,9 +1346,10 @@ def test_theater_set_cast_refuses_enabling_without_a_character() -> None:
 
     res = _run(plugin.theater_set_cast(enabled=True, character_id="   "))
 
-    assert res.ok is False
-    assert "先选一个已安装角色" in str(res.error)
-    assert fake.cast_writes == []
+    assert res.ok is True
+    assert res.value["enabled"] is True
+    assert res.value["character_id"] == ""
+    assert fake.cast_writes == [(True, "")]
 
 
 def test_theater_set_cast_closing_sends_no_character() -> None:
