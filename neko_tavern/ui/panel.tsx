@@ -90,6 +90,13 @@ type TheaterStory = {
   player_identity: string
 }
 
+type CastInfo = {
+  supported: boolean
+  enabled: boolean
+  characterId: string
+  characters: { character_id: string; name: string }[]
+}
+
 const TABS = [
   { value: "cards", label: "角色卡" },
   { value: "session", label: "会话档案" },
@@ -291,6 +298,9 @@ export default function Panel(props: PluginSurfaceProps<State>) {
   const [theaterSummaryDraft, setTheaterSummaryDraft] = useLocalState("th_summary", () => ({ cardId: activeKey, value: "" }))
   const theaterSummary = theaterSummaryDraft.cardId === activeKey ? theaterSummaryDraft.value : ""
   const [theaterPickedId, setTheaterPickedId] = useLocalState("th_picked", () => active?.id ?? "")
+  // 登台角色：宿主「指定已安装角色登台」开关的只读投影，null 表示还没读过
+  const [castInfo, setCastInfo] = useLocalState("th_cast", () => null as CastInfo | null)
+  const [castMsg, setCastMsg] = useLocalState("th_cast_msg", () => "")
   // 面板主动切卡（设为当前 / 删除当前卡）时丢弃旧卡草稿：草稿绑定的 cardId 置空，
   // 之后无论切到哪张卡都回落服务端值，避免切回原卡时旧草稿「复活」被误保存。
   const resetSessionDrafts = () => {
@@ -314,6 +324,7 @@ export default function Panel(props: PluginSurfaceProps<State>) {
   const theaterStoriesAct = findAction("theater_stories")
   const rememberSummaryAct = findAction("remember_theater_summary")
   const importTheaterStoryAct = findAction("import_theater_story")
+  const castOptionsAct = findAction("theater_cast_options")
   const exportCardAct = findAction("export_card")
   const saveSettings = findAction("save_settings")
 
@@ -415,6 +426,30 @@ export default function Panel(props: PluginSurfaceProps<State>) {
       setCardMsg(err instanceof Error ? err.message : "导出角色卡失败")
     }
   }
+
+  const loadCastOptions = async () => {
+    setCastMsg("")
+    if (!castOptionsAct) {
+      setCastMsg("操作未注册，请重载插件后重试")
+      return
+    }
+    try {
+      const res = await callAction("theater_cast_options", {})
+      // 与剧场剧本同款回包形状：优先 result 层，再回退扁平 / value。
+      const result = res?.result ?? res?.value ?? res
+      const characters = Array.isArray(result?.characters) ? result.characters : []
+      setCastInfo(() => ({
+        supported: result?.supported !== false,
+        enabled: result?.enabled === true,
+        characterId: String(result?.character_id ?? ""),
+        characters,
+      }))
+    } catch (err) {
+      setCastMsg(err instanceof Error ? err.message : "读取登台角色失败")
+    }
+  }
+
+  const castName = (id: string) => castInfo?.characters.find((c) => c.character_id === id)?.name ?? id
 
   return (
     <Page title="酒馆伙伴" subtitle="角色卡 · 会话档案 · 快捷话术">
@@ -783,6 +818,48 @@ export default function Panel(props: PluginSurfaceProps<State>) {
                   </Stack>
                 </Field>
               ))}
+            </Stack>
+          </Card>
+
+          <Card title="登台角色（原生剧场）">
+            <Stack>
+              <Text color="muted">
+                宿主小剧场支持「指定已安装角色登台」：开关打开后，剧本可由所选角色演绎；默认关闭，跟随当前角色。这里只读状态与候选名单，开关和选择仍在剧场页设置。
+              </Text>
+              <Inline gap={2} wrap>
+                <button type="button" style={secondaryBtn} onClick={loadCastOptions}>
+                  读取登台角色
+                </button>
+              </Inline>
+              {castMsg && <Alert tone="info">{castMsg}</Alert>}
+              {castInfo && !castInfo.supported && (
+                <Text color="muted">当前宿主版本还没有这个能力，升级本体小剧场后即可使用。</Text>
+              )}
+              {castInfo && castInfo.supported && !castInfo.enabled && (
+                <Text color="muted">未开启：跟随当前角色登台。</Text>
+              )}
+              {castInfo && castInfo.supported && castInfo.enabled && !castInfo.characterId && (
+                <Text color="muted">已开启：尚在剧场页选择一个已安装角色。</Text>
+              )}
+              {castInfo && castInfo.supported && castInfo.enabled && castInfo.characterId && (
+                <Field label="当前登台角色">
+                  <Text color="muted">{castName(castInfo.characterId)}</Text>
+                </Field>
+              )}
+              {castInfo && castInfo.supported && castInfo.characters.length > 0 && (
+                <Field label="可登台角色">
+                  <Stack>
+                    {castInfo.characters.map((c) => (
+                      <Text key={c.character_id} color="muted">
+                        {c.name}
+                      </Text>
+                    ))}
+                  </Stack>
+                </Field>
+              )}
+              {castInfo && castInfo.supported && castInfo.characters.length === 0 && (
+                <Text color="muted">没有其它可登台角色：宿主里至少需要安装两个角色。</Text>
+              )}
             </Stack>
           </Card>
         </Grid>

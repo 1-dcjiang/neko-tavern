@@ -77,6 +77,27 @@ def _story_rows(payload: Any) -> list[dict[str, Any]]:
     return [row for row in (rows if isinstance(rows, list) else []) if isinstance(row, dict)]
 
 
+# 宿主剧场拒绝理由 → 面向用户的提示：只翻译「用户能自己解决」的几条，
+# 其余 reason 原样透出，避免把未知拒绝翻译成误导性的猜测。
+_THEATER_REASON_HINTS: dict[str, str] = {
+    "catgirl_changed_requires_new_session": (
+        "该角色还没有登台权限：请在本体小剧场页面开启「指定已安装角色登台」并选中这个角色后重试"
+    ),
+    "theater_cast_character_unavailable": "所选角色已不在已安装角色列表里，请在剧场页重新选择登台角色",
+    "numeric_cast_state_unavailable": "读取剧场登台开关失败，请稍后重试",
+    "numeric_cast_options_unavailable": "读取剧场登台角色名单失败，请稍后重试",
+}
+
+
+def _theater_failure(exc: Exception) -> str:
+    """把剧场 reason 映射成人能读的提示；未命中的 reason 原样返回。"""
+    message = str(exc)
+    for reason, hint in _THEATER_REASON_HINTS.items():
+        if reason in message:
+            return hint
+    return message
+
+
 def _safe_export_filename(name: str, card_id: str) -> str:
     """把角色卡名清洗成跨平台合法文件名；非法字符替换为下划线，空名回落到 character-<id>。
 
@@ -1142,16 +1163,28 @@ class NekoTavernPlugin(NekoPluginBase):
             ),
         ),
         kind="action",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "character_id": {
+                    "type": "string",
+                    "description": "按哪个已安装角色的身份读剧本，留空取当前角色",
+                },
+            },
+        },
     )
-    async def theater_stories(self, **_):
+    async def theater_stories(self, character_id: str = "", **_):
         blocked = self._check_enabled()
         if blocked:
             return Err(SdkError(blocked))
+        # 宿主合入 #5010（指定已安装角色登台）后按 character_id 投影角色身份与记忆摘要：
+        # 留空仍是「跟随当前角色」，显式传入则必须已开启登台开关，否则后端回 409 reason。
+        target = str(character_id or "").strip()
         try:
-            installed = await asyncio.to_thread(self._theater.list_stories)
-            memory = await asyncio.to_thread(self._theater.list_memory_stories)
+            installed = await asyncio.to_thread(self._theater.list_stories, target)
+            memory = await asyncio.to_thread(self._theater.list_memory_stories, target)
         except theater_client.TheaterClientError as exc:
-            return Err(SdkError(str(exc)))
+            return Err(SdkError(_theater_failure(exc)))
 
         by_id: dict[str, dict[str, Any]] = {}
         for row in _story_rows(installed) + _story_rows(memory):
@@ -1163,6 +1196,65 @@ class NekoTavernPlugin(NekoPluginBase):
         return Ok({
             "stories": list(by_id.values()),
             "character_id": str(char_a or char_b or ""),
+            # 宿主合入 #5010 后在同一返回体里标明「是否走的当前角色路径」：
+            # 原样透出，面板据此区分「跟随当前角色」与「按指定角色读取」。
+            "current_character": bool(
+                installed.get("current_character") if isinstance(installed, dict) else False
+            ),
+        })
+
+    @ui.action(
+        id="theater_cast_options",
+        label=tr("ui.theater_cast_options.label", default="读取登台角色"),
+        refresh_context=False,
+    )
+    @plugin_entry(
+        id="theater_cast_options",
+        name=tr("entry.theater_cast_options.name", default="读取剧场登台角色"),
+        description=tr(
+            "entry.theater_cast_options.description",
+            default=(
+                "仅供面板调用：只读宿主小剧场的「指定已安装角色登台」开关与可登台角色名单。"
+                "开关与选择仍在剧场页设置，插件不改宿主配置与本体记忆。"
+            ),
+        ),
+        kind="action",
+    )
+    async def theater_cast_options(self, **_):
+        """只读登台开关与候选角色；旧版宿主没有该接口时如实报告不支持。"""
+        blocked = self._check_enabled()
+        if blocked:
+            return Err(SdkError(blocked))
+        try:
+            view = await asyncio.to_thread(self._theater.cast_options)
+        except theater_client.TheaterClientError as exc:
+            if exc.status == 404:
+                # 旧版宿主没有这条接口：如实报告「不支持」，既不当作失败，也不猜开关状态。
+                return Ok({
+                    "supported": False,
+                    "enabled": False,
+                    "character_id": "",
+                    "characters": [],
+                })
+            return Err(SdkError(_theater_failure(exc)))
+        if not isinstance(view, dict) or not view.get("ok"):
+            reason = str(view.get("reason") or "") if isinstance(view, dict) else ""
+            return Err(SdkError(_THEATER_REASON_HINTS.get(reason, reason) or "剧场未返回登台角色名单"))
+        rows = view.get("characters")
+        characters = []
+        for row in rows if isinstance(rows, list) else []:
+            # 没有 character_id 的行无法定位角色，面板也无从显示，直接丢弃而不是渲染空条目。
+            if not isinstance(row, dict):
+                continue
+            character_id = str(row.get("character_id") or "")
+            if not character_id:
+                continue
+            characters.append({"character_id": character_id, "name": str(row.get("name") or "")})
+        return Ok({
+            "supported": True,
+            "enabled": bool(view.get("enabled")),
+            "character_id": str(view.get("character_id") or ""),
+            "characters": characters,
         })
 
     @ui.action(

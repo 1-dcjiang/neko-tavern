@@ -91,6 +91,54 @@ def test_story_id_is_url_encoded_in_path() -> None:
     assert encoded in client._opener.requests[-1].full_url
 
 
+def test_cast_endpoints_are_read_only_gets() -> None:
+    """登台开关与候选名单只走 GET：不带 CSRF 令牌，也不写宿主配置。"""
+    client = _client([b'{"ok": true, "enabled": false, "character_id": ""}',
+                      b'{"ok": true, "enabled": true, "characters": []}'])
+    assert client.cast_state() == {"ok": True, "enabled": False, "character_id": ""}
+    assert client.cast_options() == {"ok": True, "enabled": True, "characters": []}
+    first, second = client._opener.requests
+    assert first.get_method() == "GET"
+    assert second.get_method() == "GET"
+    assert first.full_url.endswith("/api/theater-numeric/cast/state")
+    assert second.full_url.endswith("/api/theater-numeric/cast/options")
+    assert "X-CSRF-Token" not in {key for key in first.headers}
+    assert client._token is None
+
+
+def test_list_stories_appends_encoded_character_id() -> None:
+    """按角色读剧本时把 character_id 放查询串并编码；留空保持原来的无参路径。"""
+    client = _client([b'{"ok": true, "stories": []}', b'{"ok": true, "stories": []}',
+                      b'{"ok": true, "stories": []}'])
+    client.list_stories()
+    client.list_stories("character_1 2")
+    client.list_memory_stories("character_1 2")
+    plain, stories, memory = client._opener.requests
+    assert plain.full_url.endswith("/api/theater-numeric/stories")
+    assert stories.full_url.endswith(
+        "/api/theater-numeric/stories?character_id=character_1%202"
+    )
+    assert memory.full_url.endswith(
+        "/api/theater-numeric/memory/stories?character_id=character_1%202"
+    )
+
+
+def test_http_error_keeps_status_code() -> None:
+    """HTTP 状态码要透出，调用方据此区分「该版本没有这个接口」(404) 与真正的失败。"""
+    body = io.BytesIO(b'{"ok": false, "reason": "catgirl_changed_requires_new_session"}')
+    err = urllib.error.HTTPError("u", 409, "Conflict", {}, body)
+    client = _client([err])
+    with pytest.raises(theater_client.TheaterClientError) as excinfo:
+        client.list_stories("character_2")
+    assert excinfo.value.status == 409
+    assert "catgirl_changed_requires_new_session" in str(excinfo.value)
+
+    missing = _client([urllib.error.HTTPError("u", 404, "Not Found", {}, None)])
+    with pytest.raises(theater_client.TheaterClientError) as not_found:
+        missing.cast_options()
+    assert not_found.value.status == 404
+
+
 def test_connection_reset_wraps_into_client_error() -> None:
     client = _client([ConnectionResetError("connection reset")])
     with pytest.raises(theater_client.TheaterClientError, match="连接中断"):

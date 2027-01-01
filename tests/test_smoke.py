@@ -535,17 +535,29 @@ class FakeTheater:
         self._import_package = import_package
         self._delete_result = delete_result
         self._list_payload = list_payload
+        self._cast_payload = {"ok": True, "enabled": False, "character_id": "", "characters": []}
+        self._cast_error: Exception | None = None
+        self.story_reads: list[str] = []
+        self.memory_reads: list[str] = []
         self.base_url = "http://127.0.0.1:48911"
         self.import_calls = 0
         self.delete_calls = 0
 
-    def list_stories(self):
+    def list_stories(self, character_id: str = ""):
+        self.story_reads.append(character_id)
         if self._list_payload is not None:
             return self._list_payload
-        return {"ok": True, "stories": list(self._stories)}
+        return {"ok": True, "stories": list(self._stories), "character_id": character_id,
+                "current_character": not character_id}
 
-    def list_memory_stories(self):
-        return {"ok": True, "stories": []}
+    def list_memory_stories(self, character_id: str = ""):
+        self.memory_reads.append(character_id)
+        return {"ok": True, "stories": [], "character_id": character_id}
+
+    def cast_options(self):
+        if self._cast_error is not None:
+            raise self._cast_error
+        return self._cast_payload
 
     def import_package(self, package):
         self.import_calls += 1
@@ -872,10 +884,10 @@ def test_theater_stories_tolerates_non_dict_payload() -> None:
     """剧场返回体不是对象 / stories 不是列表 / 行不是对象时按空处理，不在 .get 处崩溃。"""
 
     class WeirdTheater(FakeTheater):
-        def list_stories(self):
+        def list_stories(self, character_id: str = ""):
             return ["not", "a", "dict"]
 
-        def list_memory_stories(self):
+        def list_memory_stories(self, character_id: str = ""):
             return {"stories": ["x", {"story_id": "tv_ok", "title": "有效行"}]}
 
     plugin = _make_plugin()
@@ -1136,3 +1148,100 @@ def test_export_card_filename_sanitized_for_illegal_chars(tmp_path: Path) -> Non
     assert ":" not in file_name and "*" not in file_name
     assert "?" not in file_name and '"' not in file_name and "|" not in file_name
     assert file_name.endswith(".json")
+
+
+def test_theater_cast_options_reports_switch_and_candidates() -> None:
+    """登台开关与候选名单原样透出，供面板显示「跟随当前角色 / 指定角色」。"""
+    plugin = _make_plugin()
+    _run(plugin.on_startup())
+    fake = FakeTheater()
+    fake._cast_payload = {
+        "ok": True,
+        "enabled": True,
+        "character_id": "character_2",
+        "characters": [{"character_id": "character_2", "name": "小满"}, {"bad": "row"}],
+    }
+    plugin._theater = fake
+
+    res = _run(plugin.theater_cast_options())
+
+    assert res.ok is True
+    assert res.value["supported"] is True
+    assert res.value["enabled"] is True
+    assert res.value["character_id"] == "character_2"
+    assert res.value["characters"] == [{"character_id": "character_2", "name": "小满"}]
+
+
+def test_theater_cast_options_reports_unsupported_on_old_host() -> None:
+    """旧版宿主没有登台接口（404）时如实报不支持，不当作失败、也不猜开关状态。"""
+    plugin = _make_plugin()
+    _run(plugin.on_startup())
+    fake = FakeTheater()
+    fake._cast_error = theater_client.TheaterClientError("HTTP 404：剧场请求被拒绝", 404)
+    plugin._theater = fake
+
+    res = _run(plugin.theater_cast_options())
+
+    assert res.ok is True
+    assert res.value == {
+        "supported": False, "enabled": False, "character_id": "", "characters": [],
+    }
+
+
+def test_theater_cast_options_maps_unknown_reason() -> None:
+    """后端 ok=false 时用 reason 当错误文案；读失败则给出可读提示。"""
+    plugin = _make_plugin()
+    _run(plugin.on_startup())
+    fake = FakeTheater()
+    fake._cast_payload = {"ok": False, "reason": "numeric_cast_options_unavailable"}
+    plugin._theater = fake
+    failed = _run(plugin.theater_cast_options())
+    assert failed.ok is False
+    assert "名单" in str(failed.error)
+
+    fake._cast_error = theater_client.TheaterClientError(
+        "HTTP 500：numeric_cast_state_unavailable：剧场请求被拒绝", 500
+    )
+    hinted = _run(plugin.theater_cast_options())
+    assert hinted.ok is False
+    assert "登台开关" in str(hinted.error)
+
+
+def test_theater_stories_reads_a_selected_character() -> None:
+    """按角色读剧本时把 character_id 透给两个接口，并回传 current_character。"""
+    plugin = _make_plugin()
+    _run(plugin.on_startup())
+    fake = FakeTheater(stories=[{"story_id": "tv_a", "title": "露娜"}])
+    plugin._theater = fake
+
+    default_read = _run(plugin.theater_stories())
+    assert default_read.ok is True
+    assert default_read.value["current_character"] is True
+    assert fake.story_reads == [""] and fake.memory_reads == [""]
+
+    cast_read = _run(plugin.theater_stories(character_id="character_2"))
+    assert cast_read.ok is True
+    assert cast_read.value["current_character"] is False
+    assert fake.story_reads == ["", "character_2"]
+    assert fake.memory_reads == ["", "character_2"]
+
+
+def test_theater_stories_hints_when_the_role_has_no_stage_access() -> None:
+    """未开启登台开关时宿主回 409：提示去剧场页开启并选中角色，而不是抛原始 reason。"""
+    plugin = _make_plugin()
+    _run(plugin.on_startup())
+    fake = FakeTheater()
+    error = theater_client.TheaterClientError(
+        "HTTP 409：catgirl_changed_requires_new_session：剧场请求被拒绝", 409
+    )
+
+    def _raise(character_id: str = ""):
+        raise error
+
+    fake.list_stories = _raise
+    plugin._theater = fake
+
+    res = _run(plugin.theater_stories(character_id="character_2"))
+
+    assert res.ok is False
+    assert "指定已安装角色登台" in str(res.error)

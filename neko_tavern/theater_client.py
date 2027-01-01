@@ -25,8 +25,22 @@ DEFAULT_BASE_URL = "http://127.0.0.1:48911"
 _TOKEN_PATH = "/api/config/page_config"
 
 
+def _character_query(character_id: str) -> str:
+    """拼 ``?character_id=``：宿主按角色身份投影剧本列表，留空仍是「跟随当前角色」。"""
+    value = str(character_id or "").strip()
+    return f"?character_id={urllib.parse.quote(value, safe='')}" if value else ""
+
+
 class TheaterClientError(Exception):
-    """网络 / 协议层不可用；后端业务拒绝通过返回体 ``ok=False + reason`` 表达。"""
+    """网络 / 协议层不可用；后端业务拒绝通过返回体 ``ok=False + reason`` 表达。
+
+    ``status`` 保留 HTTP 状态码（连接失败 / 读超时等协议层异常时为 ``None``）：
+    调用方据此区分「该宿主版本还没有这个接口」（404）与真正的请求失败。
+    """
+
+    def __init__(self, message: str, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
 
 
 class TheaterClient:
@@ -106,7 +120,9 @@ class TheaterClient:
                         detail = f"：{reason}"
             except (ValueError, UnicodeDecodeError, AttributeError, OSError):
                 detail = ""
-            raise TheaterClientError(f"HTTP {exc.code}{detail}：剧场请求被拒绝") from exc
+            raise TheaterClientError(
+                f"HTTP {exc.code}{detail}：剧场请求被拒绝", exc.code
+            ) from exc
         except urllib.error.URLError as exc:
             raise TheaterClientError(f"剧场后端不可达：{exc.reason}") from exc
         except (OSError, http.client.HTTPException) as exc:
@@ -123,11 +139,23 @@ class TheaterClient:
 
     # ── 剧本 / 包 ─────────────────────────────────────────────────────────
 
-    def list_stories(self) -> dict[str, Any]:
-        return self._request("GET", "/api/theater-numeric/stories")
+    def list_stories(self, character_id: str = "") -> dict[str, Any]:
+        return self._request("GET", "/api/theater-numeric/stories" + _character_query(character_id))
 
-    def list_memory_stories(self) -> dict[str, Any]:
-        return self._request("GET", "/api/theater-numeric/memory/stories")
+    def list_memory_stories(self, character_id: str = "") -> dict[str, Any]:
+        return self._request(
+            "GET", "/api/theater-numeric/memory/stories" + _character_query(character_id)
+        )
+
+    # ── 登台角色（宿主「指定已安装角色登台」开关，只读） ───────────────────
+
+    def cast_state(self) -> dict[str, Any]:
+        """只读开关状态：宿主在该开关关闭时不读角色名单，因此这条请求永不涉及卡面内容。"""
+        return self._request("GET", "/api/theater-numeric/cast/state")
+
+    def cast_options(self) -> dict[str, Any]:
+        """只读开关 + 可登台的已安装角色名单（``character_id`` / ``name``）。"""
+        return self._request("GET", "/api/theater-numeric/cast/options")
 
     def import_package(self, package: dict[str, Any]) -> dict[str, Any]:
         return self._request("POST", "/api/theater-numeric/packages/import", package)
